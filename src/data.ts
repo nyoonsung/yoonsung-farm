@@ -144,6 +144,8 @@ export const BUILDINGS: Record<BuildingId, BuildingDef> = {
 export const BUILDING_ORDER: BuildingId[] = ['coop', 'sprinkler', 'windmill', 'bakery'];
 
 export const GRID = 14;
+/** 타일 한 칸의 월드 크기. */
+export const TILE = 2;
 /** 처음 가진 땅: 가운데 6×6. */
 export const START_MIN = 4;
 export const START_MAX = 9;

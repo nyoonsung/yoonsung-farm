@@ -15,7 +15,11 @@ const browser = await chromium.launch({
 const page = await browser.newPage({ viewport: { width: 1366, height: 800 } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
-page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+// 이 검증 환경은 Google Fonts에 접속할 수 없어 글꼴 요청 오류는 제외한다
+page.on(
+  'console',
+  (m) => m.type() === 'error' && !m.text().includes('ERR_TUNNEL') && errors.push(m.text()),
+);
 const results = [];
 const check = (name, pass, detail = '') => {
   results.push({ name, pass });
@@ -100,7 +104,11 @@ try {
   await page.waitForTimeout(300);
   s = await S();
   check('주문 납품', s.stats.ordersDone === 1, `코인 ${s.coins}, xp ${s.xp}`);
+  await page.click('[data-tab="storage"]');
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: 'qa-output/05b-storage.png' });
   await page.click('[data-sell="carrot"][data-n="all"]');
+  await page.click('[data-tab="orders"]');
   s = await S();
   check('시장 판매', s.inv.carrot === 0);
 
@@ -116,7 +124,7 @@ try {
     window.__farm.state.tiles.findIndex((t) => t.crop && t.crop.growth >= 1),
   );
   if (ready >= 0) await clickTile(ready % 14, Math.floor(ready / 14));
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(700);
   check('레벨업 창', await page.isVisible('#modal'), await page.textContent('#modal-card h2'));
   await page.screenshot({ path: 'qa-output/06-levelup.png' });
   await page.click('[data-close]');
@@ -138,6 +146,12 @@ try {
     f.state.inv.wheat = 12;
   });
   await page.keyboard.press('5');
+  {
+    const p = await page.evaluate(() => window.__farm.screen(9, 7));
+    await page.mouse.move(p.x, p.y);
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: 'qa-output/06b-build-ghost.png' });
+  }
   for (const [type, x, z] of [
     ['coop', 4, 4],
     ['windmill', 9, 4],
