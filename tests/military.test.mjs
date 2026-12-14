@@ -166,3 +166,29 @@ test('콤보: 5콤보마다 보너스, 해적 선장은 3차 침략마다', () =
   run(s, M.RAID_WARN + 0.2);
   assert.equal(s.army.units.filter((u) => u.boss).length, 1);
 });
+
+test('가로등: 밤에 불빛 안은 벌레 없고 20% 빨리 자람, 마을 밝기는 하나에 10%', () => {
+  const s = setup(10);
+  assert.equal(G.villageLight(s), 0);
+  assert.ok(G.build(s, 9, 7, 'lamp').ok);
+  assert.equal(G.villageLight(s), 0.1);
+  assert.equal(G.effectRadius(s.buildings.at(-1)), 2);
+  const mk = () => ({ id: 'carrot', growth: 0, watered: false, bug: false, withered: false });
+  s.tiles[9 * 20 + 9].crop = mk(); // 불빛 안 (2칸 거리)
+  s.tiles[13 * 20 + 13].crop = mk(); // 불빛 밖
+  s.weather = 'sunny';
+  s.time = 150 * 0.95; // 밤
+  assert.ok(G.isNight(s));
+  G.tick(s, 1);
+  const lit = s.tiles[9 * 20 + 9].crop.growth;
+  const dark = s.tiles[13 * 20 + 13].crop.growth;
+  assert.ok(Math.abs(lit / dark - 1.2) < 0.01, `${lit} / ${dark}`);
+  // 벌레: 오래 돌려도 불빛 안엔 안 생긴다
+  for (let i = 0; i < 400; i++) {
+    s.time = 150 * 0.95;
+    s.tiles[9 * 20 + 9].crop.growth = 0;
+    s.tiles[13 * 20 + 13].crop.growth = 0;
+    G.tick(s, 0.5);
+  }
+  assert.equal(s.tiles[9 * 20 + 9].crop.bug, false);
+});

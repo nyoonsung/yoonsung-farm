@@ -382,6 +382,8 @@ export function effectRadius(b: Building): number {
       return b.level >= 2 ? 2 : 1;
     case 'beehive':
       return 2;
+    case 'lamp':
+      return 2;
     default:
       return 0;
   }
@@ -390,6 +392,11 @@ export function coveredBy(s: GameState, x: number, z: number, type: BuildingId):
   return s.buildings.some(
     (b) => b.type === type && Math.max(Math.abs(b.x - x), Math.abs(b.z - z)) <= effectRadius(b),
   );
+}
+
+/** 마을 밤 밝기 0~1: 가로등 하나에 10%씩. */
+export function villageLight(s: GameState): number {
+  return Math.min(1, s.buildings.filter((b) => b.type === 'lamp').length * 0.1);
 }
 
 /** 한 종류 건물의 영향 범위를 칸마다 표시한 지도 (틱마다 한 번 계산). */
@@ -1117,6 +1124,8 @@ export function tick(s: GameState, dt: number): GameEvent[] {
   const gh = coverageMap(s, 'greenhouse');
   const bee = coverageMap(s, 'beehive');
   const scare = coverageMap(s, 'scarecrow');
+  // 밤에 가로등 불빛이 닿는 곳: 벌레·까마귀가 오지 않고 조금 더 빨리 자란다
+  const lit = isNight(s) ? coverageMap(s, 'lamp') : null;
   for (let i = 0; i < s.tiles.length; i++) {
     const t = s.tiles[i];
     const c = t.crop;
@@ -1125,7 +1134,7 @@ export function tick(s: GameState, dt: number): GameEvent[] {
     const x = i % GRID;
     const z = Math.floor(i / GRID);
     const inGh = !!gh?.[i];
-    if (!inGh && !c.bug && rand(s) < bugChance) {
+    if (!inGh && !lit?.[i] && !c.bug && rand(s) < bugChance) {
       c.bug = true;
       events.push({ type: 'bug', x, z });
     }
@@ -1140,6 +1149,7 @@ export function tick(s: GameState, dt: number): GameEvent[] {
     if (t.fert) k *= 1.25;
     if (bee?.[i]) k *= 1.15;
     if (s.fun.active?.type === 'rainbow') k *= 2;
+    if (lit?.[i]) k *= 1.2;
     c.growth = Math.min(1, c.growth + (dt / def.growTime) * k);
   }
 
@@ -1180,6 +1190,7 @@ export function tick(s: GameState, dt: number): GameEvent[] {
           t.crop.growth >= 0.3 &&
           !scare?.[i] &&
           !gh?.[i] &&
+          !lit?.[i] &&
           !crowAt(s, x, z)
         )
           targets.push(i);

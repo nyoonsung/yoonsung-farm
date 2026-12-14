@@ -1109,7 +1109,14 @@ function handClick(x: number, z: number, drag: boolean, t: G.Tile): G.Result | n
     if (G.storedCount(b) > 0) return G.collect(state, x, z);
     if (drag) return null;
     const def = BUILDINGS[b.type];
-    if (def.category === 'decor')
+    if (b.type === 'lamp')
+      toast(
+        `가로등 · 마을 밝기 ${Math.round(G.villageLight(state) * 100)}% (가로등 ${state.buildings.filter((q) => q.type === 'lamp').length}개) — 밤에 주변 5×5칸을 지켜요`,
+        'info',
+        icons.building.lamp,
+        3200,
+      );
+    else if (def.category === 'decor')
       toast(`${def.name} · ${def.desc}`, 'info', icons.building[b.type]);
     else showBuilding(b.uid);
     return null;
@@ -1170,7 +1177,13 @@ function applyTool(x: number, z: number, drag: boolean): void {
       r = G.build(state, x, z, buildSel);
       if (r.ok) {
         farm.effectBuild(x, z);
-        toast(`${BUILDINGS[buildSel].name}을 지었어요!`, 'good', icons.building[buildSel]);
+        toast(
+          buildSel === 'lamp'
+            ? `가로등을 세웠어요! 마을 밝기 ${Math.round(G.villageLight(state) * 100)}%`
+            : `${BUILDINGS[buildSel].name}을 지었어요!`,
+          'good',
+          icons.building[buildSel],
+        );
       }
       break;
     case 'remove':
@@ -1292,6 +1305,7 @@ function refreshHover(): void {
   const c = hoverCell;
   if (!c || modalOpen) {
     farm.setHover(null, 'info');
+    farm.showRange(0, 0, 0);
     tip.hidden = true;
     return;
   }
@@ -1361,6 +1375,12 @@ function refreshHover(): void {
             : 'info';
   }
   farm.setHover(cells, tone, ghost);
+  // 영향 범위 미리 보기: 지으려는 건물 또는 가리킨 건물
+  const rangeOf = b ?? (ghost ? ({ type: ghost, level: 1 } as G.Building) : null);
+  const rr = rangeOf ? G.effectRadius(rangeOf) : 0;
+  farm.showRange(c.x, c.z, rr);
+  if (rangeOf?.type === 'lamp')
+    html += `<div class="sub">불빛 범위 5×5칸 · 마을 밝기 ${Math.round(G.villageLight(state) * 100)}%</div>`;
   tip.innerHTML = html;
   tip.hidden = false;
   tip.style.left = `${Math.min(hoverPos.x, innerWidth - 260)}px`;
@@ -1664,6 +1684,13 @@ function currentTip(): string {
     return farm.mode === 'walk'
       ? '해적에게 다가가 <b>Space</b>로 칼을 휘둘러요! <b>Shift</b>로 달릴 수 있어요.'
       : '해적을 <b>클릭</b>하면 까마귀가 쪼아요. <b>V</b>를 눌러 직접 싸울 수도 있어요!';
+  if (
+    G.isNight(s) &&
+    s.level >= 3 &&
+    !s.buildings.some((b) => b.type === 'lamp') &&
+    s.tiles.some((t) => t.crop)
+  )
+    return '밤이 어두워요. <b>가로등</b>(건설 → 장식)을 세우면 불빛 안에선 벌레·까마귀가 오지 않아요.';
   if (s.level >= M.RAID_LEVEL && !M.hasCastle(s))
     return '곧 <b>해적</b>이 쳐들어와요! <b>건설(6) → 성·군사</b>에서 성과 성벽을 지어요.';
   if (s.level >= 6) return '';

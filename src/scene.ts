@@ -40,6 +40,7 @@ import { createBug, createCrow, createWithered } from './extras.ts';
 import { RAID_WARN, SHIP_OFFSET } from './military.ts';
 import {
   canBuyPlot,
+  villageLight,
   isNight,
   season,
   storedCount,
@@ -248,6 +249,11 @@ export class FarmScene {
   private ballGeo = new THREE.SphereGeometry(0.22, 10, 8);
   private plazaY = 0;
   private focus: THREE.Vector3 | null = null;
+  private lightPools: THREE.InstancedMesh;
+  private lightPoolMat: THREE.MeshBasicMaterial;
+  private lampSpots: THREE.Vector3[] = [];
+  private lampSig = '';
+  private rangeMesh: THREE.Mesh;
   private shakeAmt = 0;
   private shakeOff = new THREE.Vector3();
   private butterfly = createGoldenButterfly();
@@ -495,6 +501,49 @@ export class FarmScene {
     this.scene.add(this.rainbow);
     this.addMarket();
 
+    // 가로등 불빛 웅덩이: 땅에 깔리는 따뜻한 빛 (실제 조명 대신, 드로우콜 1번)
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      const gr = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+      gr.addColorStop(0, 'rgba(255,196,120,0.75)');
+      gr.addColorStop(0.5, 'rgba(255,170,90,0.3)');
+      gr.addColorStop(1, 'rgba(255,150,70,0)');
+      ctx.fillStyle = gr;
+      ctx.fillRect(0, 0, 128, 128);
+    }
+    this.lightPoolMat = new THREE.MeshBasicMaterial({
+      map: new THREE.CanvasTexture(c),
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0,
+      fog: false,
+    });
+    this.lightPools = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(TILE * 5.4, TILE * 5.4).rotateX(-Math.PI / 2),
+      this.lightPoolMat,
+      256,
+    );
+    this.lightPools.count = 0;
+    this.lightPools.frustumCulled = false;
+    // 반투명 스프라이트(동전·말풍선)보다 먼저 그려야 네모난 테두리가 안 생긴다
+    this.lightPools.renderOrder = -2;
+    this.scene.add(this.lightPools);
+    this.rangeMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({
+        color: 0xffe36b,
+        transparent: true,
+        opacity: 0.16,
+        depthWrite: false,
+      }),
+    );
+    this.rangeMesh.renderOrder = -1;
+    this.rangeMesh.visible = false;
+    this.scene.add(this.rangeMesh);
+
     this.renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('keydown', (e) => this.keys.add(e.code));
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -720,6 +769,7 @@ export class FarmScene {
       [hx + 2.2, hz + 4],
     ]) {
       this.addStatic(createLamp().group, x, z, 0, 1, 'lamp');
+      this.lampSpots.push(new THREE.Vector3(x, heightAt(x, z) + 0.06, z));
       const halo = new THREE.Sprite(this.haloMat);
       halo.position.set(x, heightAt(x, z) + 2.05, z);
       halo.scale.setScalar(2.2);
@@ -1053,6 +1103,35 @@ export class FarmScene {
       }
     }
     return best;
+  }
+
+  // ---------------- 가로등 불빛 ----------------
+
+  private syncLightPools(s: GameState): void {
+    const lamps = s.buildings.filter((b) => b.type === 'lamp');
+    const sig = lamps.map((b) => `${b.x},${b.z}`).join(';');
+    if (sig === this.lampSig && this.lightPools.count) return;
+    this.lampSig = sig;
+    const spots = [...this.lampSpots, ...lamps.map((b) => tileCenter(b.x, b.z).setY(0.07))];
+    const m = new THREE.Matrix4();
+    spots
+      .slice(0, 256)
+      .forEach((p, i) => this.lightPools.setMatrixAt(i, m.makeTranslation(p.x, p.y, p.z)));
+    this.lightPools.count = Math.min(256, spots.length);
+    this.lightPools.instanceMatrix.needsUpdate = true;
+  }
+
+  /** 영향 범위 미리 보기 (가로등·스프링클러·허수아비 등). r = 0이면 숨김. */
+  showRange(x: number, z: number, r: number): void {
+    if (!r) {
+      this.rangeMesh.visible = false;
+      return;
+    }
+    const c = tileCenter(x, z);
+    const size = (r * 2 + 1) * TILE;
+    this.rangeMesh.position.set(c.x, 0.08, c.z);
+    this.rangeMesh.scale.set(size, 1, size);
+    this.rangeMesh.visible = true;
   }
 
   // ---------------- 돌발 이벤트 ----------------
@@ -1514,6 +1593,13 @@ export class FarmScene {
     BULB.emissiveIntensity += (glow * 3 - BULB.emissiveIntensity) * 0.08;
     GLASS.emissiveIntensity += (glow * 1.6 - GLASS.emissiveIntensity) * 0.08;
     this.haloMat.opacity = (BULB.emissiveIntensity / 3) * 0.8;
+    // 가로등이 많을수록 밤의 마을이 환하다
+    const lamp = BULB.emissiveIntensity / 3;
+    const light = villageLight(s);
+    this.lightPoolMat.opacity = lamp * 0.32;
+    this.hemi.intensity += lamp * (0.08 + light * 0.4);
+    this.hemi.color.lerp(new THREE.Color(0xffd9a0), lamp * (0.15 + light * 0.3));
+    this.syncLightPools(s);
     const dim = 0.55 + day * 0.45;
     for (const m of this.bubbleTex.values()) m.color.setScalar(dim);
     this.coinMat.color.setScalar(dim);
