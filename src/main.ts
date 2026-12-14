@@ -31,6 +31,7 @@ import * as G from './game.ts';
 import * as M from './military.ts';
 import { renderIcons } from './icons.ts';
 import type { ToolKind } from './models.ts';
+import { Online } from './online.ts';
 import { FarmScene, type Quality } from './scene.ts';
 
 type ToolId = ToolKind;
@@ -353,7 +354,9 @@ function handleEvents(
 }
 
 // ---------- 모달 ----------
+let online: Online | null = null;
 function openModal(html: string, bind: (card: HTMLElement) => void, wide = false): void {
+  online?.closed();
   modalOpen = true;
   const card = $('modal-card');
   card.classList.toggle('wide', wide);
@@ -362,6 +365,7 @@ function openModal(html: string, bind: (card: HTMLElement) => void, wide = false
   bind(card);
 }
 function closeModal(): void {
+  online?.closed();
   modalOpen = false;
   panelUid = null;
   $('modal').hidden = true;
@@ -1517,6 +1521,42 @@ function start(fresh: boolean): void {
   );
 }
 
+// ---------- 온라인 ----------
+function castleRank(): string {
+  const lv = state.buildings.find((b) => b.type === 'castle')?.level ?? 0;
+  return ['', '마을', '성읍', '왕국'][Math.min(3, lv)];
+}
+online = new Online({
+  getState: () => state,
+  setState: (s) => {
+    state = s;
+    resetSigs();
+    renderTools();
+    writeSave(state);
+  },
+  openModal,
+  closeModal,
+  bindClose,
+  isModalOpen: () => modalOpen,
+  toast,
+  itemIco,
+  coinIco: () => ico(icons.coin),
+  fmt,
+  esc,
+  refresh: () => {
+    resetSigs();
+    renderTools();
+    writeSave(state);
+  },
+  place: () =>
+    farm.mode !== 'walk'
+      ? '농장'
+      : { market: '시장', farm: '농장', wild: '산책 중' }[farm.heroPlace()],
+  rank: castleRank,
+  face: icons.villager[GUIDE_FACE],
+});
+void online.init();
+
 const saved = loadSave();
 if (saved) {
   state = saved;
@@ -1526,7 +1566,11 @@ if (saved) {
 $('btn-new').addEventListener('click', () => start(true));
 $('btn-continue').addEventListener('click', () => start(false));
 
-window.addEventListener('beforeunload', () => started && writeSave(state));
+window.addEventListener('beforeunload', () => {
+  if (!started) return;
+  writeSave(state);
+  void online?.upload();
+});
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && started) writeSave(state);
 });
@@ -1576,6 +1620,7 @@ farm.renderer.setAnimationLoop(() => {
       $('harvest-all').hidden = ready === 0;
     }
   }
+  online?.tick(dt);
   fpsTimer += dt;
   if (settings.fps && fpsTimer > 0.5) {
     fpsTimer = 0;

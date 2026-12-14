@@ -1844,3 +1844,215 @@ img {
     padding: 0 6px;
   }
 }
+
+/* ---------- 온라인 ---------- */
+.online-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 46px;
+  padding: 0 14px;
+  border: 3px solid #e7cf9f;
+  border-radius: 99px;
+  background: var(--paper);
+  box-shadow: var(--shadow);
+  font-family: var(--display);
+  color: var(--ink);
+}
+.online-btn b {
+  font-weight: 400;
+  font-size: 15px;
+  white-space: nowrap;
+}
+.online-btn .dot,
+.prow .dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #4cc94c;
+  box-shadow: 0 0 0 3px rgba(76, 201, 76, 0.25);
+}
+.online-btn em {
+  position: absolute;
+  top: -6px;
+  right: -4px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--red);
+  color: #fff;
+  font: 400 12px/20px var(--display);
+  font-style: normal;
+}
+.auth {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 6px 0;
+}
+.auth input,
+.sellform input,
+.sellform select {
+  padding: 10px 12px;
+  border: 2px solid #e2c48d;
+  border-radius: 12px;
+  background: #fff;
+  font: 400 15px var(--body);
+  color: var(--ink);
+  min-width: 0;
+}
+.auth input:focus,
+.sellform input:focus,
+.sellform select:focus {
+  outline: none;
+  border-color: var(--orange);
+}
+.auth-err {
+  margin: 0;
+  color: var(--red);
+  font-size: 13.5px;
+}
+.auth .buttons {
+  margin-top: 6px;
+}
+.pick-save {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0;
+}
+.pick-save .btn {
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+}
+.pick-save .btn span {
+  font-size: 13px;
+  opacity: 0.85;
+}
+.otabs {
+  display: flex;
+  gap: 4px;
+  margin: 4px 0 12px;
+  padding: 4px;
+  border-radius: 14px;
+  background: #f3e3c1;
+}
+.otabs button {
+  flex: 1;
+  border: none;
+  border-radius: 10px;
+  padding: 8px 4px;
+  background: none;
+  font: 400 15px var(--display);
+  color: var(--soft);
+}
+.otabs button.on {
+  background: #fff;
+  color: var(--ink);
+  box-shadow: 0 2px 0 #e2c48d;
+}
+.obody {
+  max-height: min(52vh, 440px);
+  overflow: auto;
+  text-align: left;
+}
+.plist,
+.tlist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.prow,
+.trow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: #fff;
+  border: 2px solid #f0e0bd;
+}
+.prow.me {
+  border-color: var(--green);
+}
+.prow b {
+  font: 400 16px var(--display);
+}
+.prow .tag {
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: #f3e3c1;
+  font-size: 12px;
+}
+.prow .where {
+  font-size: 12px;
+  color: var(--soft);
+}
+.prow em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 12.5px;
+  color: var(--green-dark);
+}
+.prow .mini-btn,
+.trow .mini-btn {
+  margin-left: auto;
+}
+.trow img {
+  width: 40px;
+  height: 40px;
+}
+.trow div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.trow b {
+  font: 400 15.5px var(--display);
+}
+.trow span {
+  font-size: 12px;
+  color: var(--soft);
+}
+.trow .mini-btn.buy {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--green);
+  color: #fff;
+}
+.trow .mini-btn img {
+  width: 16px;
+  height: 16px;
+}
+.trow .deal {
+  margin-left: 4px;
+  color: var(--red);
+}
+.coinbig img {
+  width: 40px;
+  height: 40px;
+}
+.sellform {
+  display: grid;
+  grid-template-columns: 1.6fr 0.7fr 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+.sellform.gift {
+  grid-template-columns: 1.4fr 0.6fr;
+}
+.sellform.gift input[name='note'] {
+  grid-column: 1 / -1;
+}
+@media (max-width: 600px) {
+  .sellform {
+    grid-template-columns: 1fr 1fr;
+  }
+  .online-btn {
+    padding: 0 10px;
+  }
+}

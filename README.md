@@ -60,6 +60,19 @@ Node.js 22.18 이상이 필요합니다.
 - 직접 싸우기: 까마귀 모드에선 해적을 클릭해 쪼고, 걷기 모드에선 주인공이 칼을 휘둘러요. 달아나는 해적을 쓰러뜨리면 훔친 코인을 되찾아요.
 - 침략마다 해적이 늘고 세져요. 막아 내면 보상 코인 2배.
 
+## 온라인 (Cloudflare 주소에서)
+
+- **로그인 · 회원가입**: 농부 이름 + 비밀번호. 농장이 30초마다 서버에 저장되고, 다른 기기에서 이어 할 수 있어요.
+- **접속자**: 오른쪽 위 `n명 접속` 버튼 → 마을 광장. 지금 들어와 있는 농부의 레벨·영지·위치가 보이고 선물을 보낼 수 있어요.
+- **거래소**: 창고 물건을 원하는 가격에 올리고, 다른 농부가 올린 물건을 사요. 판매 대금·내린 물건·선물은 **우편함**으로 와요.
+- 서버는 `server/worker.ts` (Cloudflare Workers + Durable Object SQLite). GitHub Pages·아티팩트판에선 온라인 버튼이 숨겨져요.
+
+```bash
+npx wrangler dev --port 8799                         # 로컬 서버 (게임 + /api)
+SERVER_RUNNING=1 node scripts/server-check.mjs       # 서버 API 점검
+node scripts/online-shots.mjs                        # 두 브라우저로 가입·거래·우편 클릭 점검
+```
+
 ## 걷기 모드 · 시장
 
 V를 누르면 주인공(안내 캐릭터와 같은 밀짚모자 농부)을 직접 움직여요. 농장 남서쪽 **시장 광장**에 가면
@@ -94,6 +107,9 @@ src/models.ts   로우폴리 기본 작물·건물·장식·아이콘용 모델
 src/extras.ts   확장 작물·건물·장식·물건 모델, 까마귀·벌레
 src/env.ts      섬 지형, 물 셰이더, 하늘, 바람 셰이더
 src/post.ts     후처리 (틸트시프트·블룸·색보정), 품질 단계
+src/online.ts   로그인·클라우드 저장·접속자·거래소·우편함 화면
+server/worker.ts 온라인 서버 (Workers + Durable Object)
+wrangler.jsonc  Cloudflare 배포 설정
 src/military.ts 성·군사·해적 침략 규칙 (순수 함수)
 src/army3d.ts   성·성벽·망루·병영·대포, 사람(주인공·해적·병사·상인), 해적선, 시장 노점 모델
 src/batch.ts    렌더링 최적화: 재질별 굽기, InstancedMesh·BatchedMesh 풀
