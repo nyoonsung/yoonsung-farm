@@ -31,7 +31,7 @@ import * as G from './game.ts';
 import * as M from './military.ts';
 import * as F from './fun.ts';
 import { Sound } from './sound.ts';
-import { Robot } from './robot.ts';
+import { Robot, runOffline, type OfflineReport } from './robot.ts';
 import { renderIcons } from './icons.ts';
 import type { ToolKind } from './models.ts';
 import { Online } from './online.ts';
@@ -156,6 +156,7 @@ function renderRobotBtn(): void {
 }
 function toggleRobot(): void {
   robot.enabled = !robot.enabled;
+  if (robot.enabled) markSeen(true);
   try {
     localStorage.setItem('yoonsung-farm-robot', robot.enabled ? 'on' : 'off');
   } catch {
@@ -183,10 +184,110 @@ function stepRobot(dt: number): void {
     sound.play('arrow', 1.6);
     farm.effectLaser(st.shot.tx, st.shot.tz);
   } else if (st.events.length || st.said) farm.robotWork();
+  // 로봇은 아주 빨라서 수확 하나하나에 글자·아이콘을 띄우면 화면이 버벅인다: 가끔만 보여 준다
+  const now = performance.now();
+  const rest: G.GameEvent[] = [];
+  let fx = 0;
+  for (const e of st.events) {
+    if (e.type === 'harvest' || e.type === 'collect') {
+      if (now - robotFloatAt > 220) {
+        robotFloatAt = now;
+        rest.push(e);
+      } else {
+        farm.poke(e.x, e.z);
+        if (e.type === 'harvest' && fx++ < 3) farm.effectHarvest(e.x, e.z, e.item, e.golden);
+        sound.play('pop', 1.3);
+      }
+    } else rest.push(e);
+  }
+  if (st.tiles && !st.events.length)
+    for (const t of st.tiles.slice(0, 3)) farm.effectTill(t.x, t.z);
   comboPaused = true; // 로봇이 거둔 건 콤보로 치지 않는다
-  handleEvents(st.events);
+  handleEvents(rest);
   comboPaused = false;
 }
+let robotFloatAt = 0;
+let robotGreeted = false;
+
+// ---------- 자리 비운 동안 로봇이 한 일 ----------
+const SEEN_KEY = 'yoonsung-farm-robot-seen';
+const MAX_AWAY = 24 * 3600; // 최대 24시간까지 계산
+let catchingUp = false;
+let lastWall = Date.now();
+let seenSaveAt = 0;
+/** 로봇이 켜져 있으면 "마지막으로 본 시각"을 남긴다. */
+function markSeen(force = false): void {
+  lastWall = Date.now();
+  // 시작 화면에 있는 동안엔 남기지 않는다 (지난번에 나간 시각을 지우면 안 되니까)
+  if (!started || catchingUp || !hasRobot || !robot.enabled) return;
+  if (!force && lastWall - seenSaveAt < 4000) return;
+  seenSaveAt = lastWall;
+  try {
+    localStorage.setItem(SEEN_KEY, String(lastWall));
+  } catch {
+    /* 무시 */
+  }
+}
+function awaySeconds(): number {
+  try {
+    const t = Number(localStorage.getItem(SEEN_KEY));
+    return t > 0 ? (Date.now() - t) / 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+function fmtAway(sec: number): string {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return h ? `${h}시간 ${m}분` : m ? `${m}분` : `${Math.round(sec)}초`;
+}
+async function catchUp(seconds: number): Promise<void> {
+  if (catchingUp || !hasRobot || !robot.enabled || !started || seconds < 20) return;
+  catchingUp = true;
+  const sec = Math.min(MAX_AWAY, seconds);
+  openModal(
+    `<div class="hero sicon">🤖</div><h2>로봇이 일한 결과를 정리하는 중…</h2>
+     <p>자리를 비운 ${fmtAway(sec)} 동안 로봇이 쉬지 않고 일했어요.</p>
+     <div class="away-bar"><i id="away-fill"></i></div>`,
+    () => undefined,
+  );
+  let report: OfflineReport;
+  try {
+    report = await runOffline(state, robot, sec, (r) => {
+      const el = document.getElementById('away-fill');
+      if (el) el.style.width = `${Math.round(r * 100)}%`;
+    });
+  } finally {
+    catchingUp = false;
+  }
+  markSeen(true);
+  resetSigs();
+  renderTools();
+  writeSave(state);
+  void online?.upload();
+  sound.play('level');
+  const r = report;
+  openModal(
+    `<div class="hero sicon">🤖</div><h2>다녀오셨어요!</h2>
+     <p>${fmtAway(sec)} 동안 로봇이 농장을 돌봤어요${seconds > MAX_AWAY ? ' (최대 24시간까지 계산해요)' : ''}.</p>
+     <div class="stats away">
+       <div><b>${fmt(r.harvested)}</b><span>수확</span></div>
+       <div><b>${fmt(r.planted)}</b><span>씨앗 심기</span></div>
+       <div><b>${fmt(r.orders)}</b><span>주문 납품</span></div>
+       <div><b>${r.coins >= 0 ? '+' : ''}${fmt(r.coins)}</b><span>코인</span></div>
+       <div><b>+${r.levels}</b><span>레벨</span></div>
+       <div><b>+${r.plots}</b><span>새 땅(구역)</span></div>
+       <div><b>${fmt(r.pirates)}</b><span>물리친 해적</span></div>
+       <div><b>${r.raidsWon}/${r.raidsWon + r.raidsLost}</b><span>막아 낸 침략</span></div>
+     </div>
+     <div class="buttons"><button class="btn orange" data-close>좋아요!</button></div>`,
+    bindClose,
+  );
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) markSeen(true);
+});
+window.addEventListener('pagehide', () => markSeen(true));
 function bumpCombo(): void {
   if (comboPaused) return;
   const t = performance.now();
@@ -1783,6 +1884,11 @@ function start(fresh: boolean): void {
     'good',
     icons.villager[GUIDE_FACE],
   );
+  if (hasRobot) {
+    robotGreeted = true;
+    if (!fresh) void catchUp(awaySeconds());
+    markSeen(true);
+  }
 }
 
 // ---------- 온라인 ----------
@@ -1821,6 +1927,10 @@ online = new Online({
   onPerks: (v) => {
     hasRobot = v;
     if (v && started) {
+      void catchUp(awaySeconds());
+    }
+    if (v && started && !robotGreeted) {
+      robotGreeted = true;
       robot.x = 0;
       robot.z = 3;
       toast(
@@ -1910,6 +2020,10 @@ let fpsTimer = 0;
 farm.renderer.setAnimationLoop(() => {
   timer.update();
   const dt = Math.min(0.1, timer.getDelta());
+  // 다른 탭에 있거나 창이 잠들어 있던 시간만큼 로봇이 일한 걸 반영
+  const gap = (Date.now() - lastWall) / 1000;
+  if (started && gap > 20 && !catchingUp) void catchUp(gap);
+  markSeen();
   if (!started) {
     titleAngle += dt * 0.06;
     farm.camera.position.set(Math.sin(titleAngle) * 48, 26, Math.cos(titleAngle) * 48);
@@ -1920,7 +2034,7 @@ farm.renderer.setAnimationLoop(() => {
     return;
   }
   // 건물 창을 열어 두는 동안에도 생산은 계속된다 (다른 창은 일시정지)
-  if (speed > 0 && (!modalOpen || panelUid !== null)) {
+  if (speed > 0 && !catchingUp && (!modalOpen || panelUid !== null)) {
     handleEvents(G.tick(state, dt * speed));
     handleEvents(M.tickArmy(state, dt * speed));
     handleEvents(F.tickFun(state, dt * speed));
@@ -2014,6 +2128,7 @@ if (new URLSearchParams(location.search).has('qa')) {
       M,
       F,
       robot,
+      catchUp,
       setRobotPerk: (v: boolean) => {
         hasRobot = v;
         renderRobotBtn();

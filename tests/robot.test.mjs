@@ -80,3 +80,35 @@ test('로봇: 까마귀·벌레 처리, 꺼 두면 아무것도 안 함', () => 
   assert.equal(s.tiles[9 * 20 + 9].crop.bug, false);
   assert.equal(s.crows.length, 0);
 });
+
+test('로봇: 빈 땅을 스스로 개간하고, 돈이 넉넉하면 옆 땅을 사서 넓힌다', () => {
+  const s = setup(10);
+  s.coins = 50000;
+  const owned = G.ownedCount(s);
+  const r = new Robot();
+  run(s, r, 40);
+  const ownedTiles = s.tiles.filter((t) => t.owned && !t.building);
+  assert.ok(
+    ownedTiles.every((t) => t.soil),
+    '내 땅이 모두 밭이 됨',
+  );
+  assert.ok(G.ownedCount(s) > owned, '땅을 넓힘');
+});
+
+import { runOffline } from '../src/robot.ts';
+
+test('자리 비운 동안: 1시간 동안 로봇이 한 일을 빠르게 계산', async () => {
+  const s = setup(8);
+  s.army.nextRaidAt = 0; // 해적도 온다
+  const r = new Robot();
+  const t0 = performance.now();
+  const rep = await runOffline(s, r, 3600);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 8000, `계산 시간 ${Math.round(ms)}ms`);
+  assert.ok(rep.harvested > 50, `수확 ${rep.harvested}`);
+  assert.ok(rep.planted > 50);
+  assert.ok(rep.orders > 0);
+  assert.ok(rep.coins > 0 || rep.plots > 0);
+  assert.ok(rep.raidsWon + rep.raidsLost > 0, '해적 침략도 지나감');
+  console.log('    1시간 결과', JSON.stringify(rep), `${Math.round(ms)}ms`);
+});

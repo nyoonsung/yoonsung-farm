@@ -2299,3 +2299,27 @@ img {
   color: var(--soft);
   font-size: 13px;
 }
+
+/* ---------- 자리 비운 동안 ---------- */
+.away-bar {
+  height: 14px;
+  margin: 14px 0 4px;
+  border-radius: 99px;
+  background: #f3e3c1;
+  overflow: hidden;
+}
+.away-bar i {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: linear-gradient(90deg, #7fd6f2, #3fb0d9);
+  transition: width 0.2s;
+}
+.stats.away {
+  grid-template-columns: repeat(4, 1fr);
+}
+@media (max-width: 600px) {
+  .stats.away {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
