@@ -38,6 +38,20 @@
           <small id="time">07:12</small>
         </div>
       </div>
+      <button class="pill weather" id="weather-pill" title="날씨">
+        <span id="season-icon" class="sic"></span>
+        <div class="lv-text">
+          <b id="season">봄 1일</b>
+          <small id="weather">맑음</small>
+        </div>
+      </button>
+      <div class="pill beauty" title="아름다움: 5점마다 판매가 +1% (최대 +40%)">
+        <span class="sic flower"></span>
+        <div class="lv-text">
+          <b id="beauty">0</b>
+          <small id="beauty-bonus">판매 +0%</small>
+        </div>
+      </div>
     </header>
 
     <div id="hud-right" class="hud" hidden>
@@ -69,10 +83,15 @@
         <button data-tab="orders" class="on">
           주문 <span id="order-count" class="badge">0</span>
         </button>
-        <button data-tab="storage">창고 · 시장</button>
+        <button data-tab="storage">창고</button>
+        <button data-tab="goals">목표 <span id="goal-count" class="badge" hidden>0</span></button>
       </div>
-      <div class="tab-body" id="tab-orders"><div id="orders"></div></div>
+      <div class="tab-body" id="tab-orders">
+        <div id="ship"></div>
+        <div id="orders"></div>
+      </div>
       <div class="tab-body" id="tab-storage" hidden><div id="inventory"></div></div>
+      <div class="tab-body" id="tab-goals" hidden><div id="goals"></div></div>
     </aside>
 
     <div id="guide" hidden>
@@ -108,7 +127,7 @@
         <ul class="howto">
           <li><b>왼쪽 클릭</b> 도구 사용 · 끌어서 여러 칸</li>
           <li><b>오른쪽 드래그</b> 회전 · <b>휠</b> 확대 · <b>WASD</b> 이동</li>
-          <li><b>1~6</b> 도구 · <b>P</b> 일시정지</li>
+          <li><b>1~7</b> 도구 · <b>P</b> 일시정지 · <b>Q/E</b> 회전</li>
         </ul>
       </div>
       <p class="loading" id="loading">농장을 준비하는 중…</p>

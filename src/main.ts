@@ -3,19 +3,29 @@
 import './styles.css';
 import * as THREE from 'three';
 import {
+  ACHIEVEMENTS,
   BUILDINGS,
   BUILDING_ORDER,
+  CATEGORY_NAME,
   CROPS,
+  CROP_ORDER,
   DAY_LENGTH,
   ITEMS,
   ITEM_ORDER,
   LEVEL_XP,
   MAX_LEVEL,
   PLOT,
+  SEASON_DAYS,
+  SEASON_NAME,
   VILLAGERS,
+  WEATHER_DESC,
+  WEATHER_NAME,
+  type BuildingCategory,
   type BuildingId,
   type CropId,
   type ItemId,
+  type Season,
+  type Weather,
 } from './data.ts';
 import * as G from './game.ts';
 import { renderIcons } from './icons.ts';
@@ -28,15 +38,17 @@ const TOOLS: { id: ToolId; name: string }[] = [
   { id: 'till', name: '밭 갈기' },
   { id: 'plant', name: '심기' },
   { id: 'water', name: '물 주기' },
+  { id: 'fert', name: '비료' },
   { id: 'build', name: '건설' },
   { id: 'remove', name: '치우기' },
 ];
 // 이전 이름(햇살 농장) 때의 저장 키를 그대로 써서 기존 진행 상황을 이어간다
 const SAVE_KEY = 'sunny-farm-save-v1';
-const GUIDE_FACE = 4; // 밀짚모자 농부 = 윤성이
+const GUIDE_FACE = 4;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const fmt = (n: number) => n.toLocaleString('ko-KR');
 
 // ---------- 저장 ----------
 function loadSave(): G.GameState | null {
@@ -62,16 +74,40 @@ function clearSave(): void {
   }
 }
 
+// ---------- SVG 아이콘 (계절·날씨) ----------
+const petals = (n: number, f: (a: number) => string) =>
+  Array.from({ length: n }, (_, i) => f((360 / n) * i)).join('');
+const cloudPath = (y: number) =>
+  `<path d="M7 ${y + 5}a4 4 0 0 1 0-8 5 5 0 0 1 9.6-1.5A3.8 3.8 0 0 1 17.5 ${y + 5}z"`;
+const SVG: Record<Season | Weather | 'flower', string> = {
+  spring: `<svg viewBox="0 0 24 24"><g fill="#f78fb0">${petals(5, (a) => `<ellipse cx="12" cy="6.5" rx="3.6" ry="5" transform="rotate(${a} 12 12)"/>`)}</g><circle cx="12" cy="12" r="3" fill="#ffd34d"/></svg>`,
+  summer: `<svg viewBox="0 0 24 24"><g stroke="#f5a623" stroke-width="2.2" stroke-linecap="round">${petals(8, (a) => `<line x1="12" y1="2.5" x2="12" y2="5" transform="rotate(${a} 12 12)"/>`)}</g><circle cx="12" cy="12" r="5.2" fill="#ffc83d"/></svg>`,
+  fall: '<svg viewBox="0 0 24 24"><path d="M12 2c4 3 7 6 7 10a7 7 0 0 1-14 0c0-4 3-7 7-10z" fill="#e8742a"/><path d="M12 6v16" stroke="#8a4a1a" stroke-width="1.6"/></svg>',
+  winter: `<svg viewBox="0 0 24 24"><g stroke="#5aaee8" stroke-width="2" stroke-linecap="round" fill="none">${petals(3, (a) => `<g transform="rotate(${a} 12 12)"><line x1="12" y1="2" x2="12" y2="22"/><path d="M9 4.5l3 2.5 3-2.5M9 19.5l3-2.5 3 2.5"/></g>`)}</g></svg>`,
+  sunny: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" fill="#ffc83d"/></svg>',
+  heat: '<svg viewBox="0 0 24 24"><circle cx="12" cy="10" r="6" fill="#ff8a3d"/><path d="M5 19c2-1.5 3 1.5 5 0s3 1.5 5 0 3 1.5 4 0" stroke="#e2574c" stroke-width="1.8" fill="none"/></svg>',
+  cloudy: `<svg viewBox="0 0 24 24">${cloudPath(13)} fill="#c4ccd6"/></svg>`,
+  rain: `<svg viewBox="0 0 24 24">${cloudPath(9)} fill="#9fb0c2"/><g stroke="#4f9fd0" stroke-width="2" stroke-linecap="round"><line x1="8" y1="17" x2="7" y2="20"/><line x1="12" y1="17" x2="11" y2="20"/><line x1="16" y1="17" x2="15" y2="20"/></g></svg>`,
+  storm: `<svg viewBox="0 0 24 24">${cloudPath(8)} fill="#7d8794"/><path d="M12 13l-3 5h3l-1 4 4-6h-3l1-3z" fill="#ffd34d"/></svg>`,
+  snow: `<svg viewBox="0 0 24 24">${cloudPath(8)} fill="#c4ccd6"/><g fill="#8fc8ee"><circle cx="8" cy="17" r="1.4"/><circle cx="12" cy="19" r="1.4"/><circle cx="16" cy="17" r="1.4"/></g></svg>`,
+  flower: `<svg viewBox="0 0 24 24"><g fill="#f25c7a">${petals(5, (a) => `<circle cx="12" cy="6.8" r="4" transform="rotate(${a} 12 12)"/>`)}</g><circle cx="12" cy="12" r="3.4" fill="#ffd34d"/></svg>`,
+};
+
 // ---------- 준비 ----------
 const icons = renderIcons();
 document.querySelectorAll<HTMLImageElement>('img[data-icon]').forEach((img) => {
   img.src = img.dataset.icon === 'coin' ? icons.coin : icons.star;
 });
 $<HTMLImageElement>('guide-face').src = icons.villager[GUIDE_FACE];
-$('title-icons').innerHTML = (['carrot', 'wheat', 'strawberry', 'pumpkin', 'bread'] as ItemId[])
+$('title-icons').innerHTML = (
+  ['carrot', 'tomato', 'strawberry', 'pumpkin', 'cake', 'grape'] as ItemId[]
+)
   .map((k, i) => `<img src="${icons.item[k]}" style="animation-delay:${i * 0.2}s" alt="" />`)
   .join('');
+const beautyIcon = document.querySelector('.beauty .sic');
+if (beautyIcon) beautyIcon.innerHTML = SVG.flower;
 const ico = (src: string, cls = '') => `<img class="${cls}" src="${src}" alt="" />`;
+const itemIco = (k: ItemId, cls = '') => ico(icons.item[k], cls);
 
 let state: G.GameState = G.newGame();
 let started = false;
@@ -79,16 +115,22 @@ let speed = 1;
 let tool: ToolId = 'hand';
 let cropSel: CropId = 'carrot';
 let buildSel: BuildingId = 'coop';
+let buildCat: BuildingCategory = 'farm';
 let modalOpen = false;
 let saveTimer = 0;
-let tab: 'orders' | 'storage' = 'orders';
+let panelUid: number | null = null;
 
 const farm = new FarmScene($('world'), icons);
 $('loading').hidden = true;
 
 // ---------- 알림 · 떠오르는 글자 · 날아가는 아이콘 ----------
 let toastTimer = 0;
-function toast(text: string, tone: 'info' | 'good' | 'bad' = 'info', icon?: string): void {
+function toast(
+  text: string,
+  tone: 'info' | 'good' | 'bad' = 'info',
+  icon?: string,
+  ms = 2000,
+): void {
   const t = $('toast');
   const img = t.querySelector('img') as HTMLImageElement;
   if (icon) img.src = icon;
@@ -96,7 +138,7 @@ function toast(text: string, tone: 'info' | 'good' | 'bad' = 'info', icon?: stri
   (t.querySelector('span') as HTMLElement).textContent = text;
   t.className = `show ${tone === 'info' ? '' : tone}`;
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (t.className = ''), 1900);
+  toastTimer = window.setTimeout(() => (t.className = ''), ms);
 }
 
 function floatAt(px: number, py: number, html: string): void {
@@ -130,62 +172,141 @@ function flyIcon(src: string, from: { x: number; y: number }, to: HTMLElement, d
   }, 800 + delay);
 }
 
+const storageTab = () => document.querySelector<HTMLElement>('[data-tab="storage"]') as HTMLElement;
+
 function handleEvents(
   events: G.GameEvent[],
   at?: { x: number; z: number },
   from?: { x: number; y: number },
 ): void {
   for (const e of events) {
-    if (e.type === 'harvest' || e.type === 'collect') {
-      const p = farm.toScreen(e.x, e.z, 1.3);
-      floatAt(p.x, p.y, `${ico(icons.item[e.item])}+${e.qty}`);
-      farm.poke(e.x, e.z);
-      farm.effectHarvest(e.x, e.z, e.item);
-      const tabBtn = document.querySelector<HTMLElement>('[data-tab="storage"]');
-      if (tabBtn)
-        for (let i = 0; i < Math.min(e.qty, 4); i++) flyIcon(icons.item[e.item], p, tabBtn, i * 70);
-    } else if (e.type === 'coins') {
-      const coinEl = document.querySelector<HTMLElement>('.coins') as HTMLElement;
-      const start =
-        from ?? (at ? farm.toScreen(at.x, at.z, 1) : { x: innerWidth / 2, y: innerHeight / 2 });
-      for (let i = 0; i < Math.min(6, 2 + Math.floor(e.amount / 40)); i++)
-        flyIcon(
-          icons.coin,
-          { x: start.x + (Math.random() - 0.5) * 40, y: start.y },
-          coinEl,
-          i * 60,
+    switch (e.type) {
+      case 'harvest': {
+        const p = farm.toScreen(e.x, e.z, 1.3);
+        const stars = e.stars > 1 ? `<span class="stars">${'★'.repeat(e.stars)}</span>` : '';
+        floatAt(p.x, p.y, `${itemIco(e.item)}+${e.qty}${stars}`);
+        farm.poke(e.x, e.z);
+        farm.effectHarvest(e.x, e.z, e.item, e.golden);
+        for (let i = 0; i < Math.min(e.qty, 4); i++)
+          flyIcon(icons.item[e.item], p, storageTab(), i * 70);
+        if (e.golden) {
+          toast('황금 작물이다! 반짝반짝', 'good', icons.item.golden, 2600);
+          flyIcon(icons.item.golden, p, storageTab(), 300);
+        } else if (e.stars === 3)
+          toast(`★★★ 대풍! ${ITEMS[e.item].name} +${e.qty}`, 'good', icons.item[e.item]);
+        break;
+      }
+      case 'collect': {
+        const p = farm.toScreen(e.x, e.z, 2);
+        floatAt(p.x, p.y, e.items.map(([k, n]) => `${itemIco(k)}+${n}`).join(' '));
+        farm.poke(e.x, e.z);
+        e.items.forEach(([k], i) => flyIcon(icons.item[k], p, storageTab(), i * 90));
+        break;
+      }
+      case 'coins': {
+        const coinEl = document.querySelector<HTMLElement>('.coins') as HTMLElement;
+        const start =
+          from ?? (at ? farm.toScreen(at.x, at.z, 1) : { x: innerWidth / 2, y: innerHeight / 2 });
+        for (let i = 0; i < Math.min(6, 2 + Math.floor(e.amount / 50)); i++)
+          flyIcon(
+            icons.coin,
+            { x: start.x + (Math.random() - 0.5) * 40, y: start.y },
+            coinEl,
+            i * 60,
+          );
+        floatAt(start.x, start.y - 10, `${ico(icons.coin)}+${fmt(e.amount)}`);
+        break;
+      }
+      case 'levelup':
+        showLevelUp(e.level);
+        break;
+      case 'neworder':
+        toast(
+          '새 주문이 들어왔어요',
+          'info',
+          icons.villager[state.orders.find((o) => o.id === e.id)?.villager ?? 0],
         );
-      floatAt(start.x, start.y - 10, `${ico(icons.coin)}+${e.amount}`);
-    } else if (e.type === 'levelup') {
-      showLevelUp(e.level);
-    } else if (e.type === 'neworder') {
-      toast(
-        '새 주문이 들어왔어요',
-        'info',
-        icons.villager[state.orders.find((o) => o.id === e.id)?.villager ?? 0],
-      );
-    } else if (e.type === 'newday') {
-      toast(`${e.day}일차 아침 — 시장 시세가 바뀌었어요`, 'info', icons.coin);
+        break;
+      case 'orderexpired':
+        toast('특급 주문 하나가 시간이 지나 취소됐어요', 'bad');
+        break;
+      case 'newday':
+        toast(
+          `${e.day}일차 · ${WEATHER_NAME[state.weather]} — ${WEATHER_DESC[state.weather]}`,
+          'info',
+          undefined,
+          3000,
+        );
+        break;
+      case 'newseason':
+        showSeason(e.season, e.withered);
+        break;
+      case 'crow':
+        toast('까마귀가 내려앉았어요! 클릭해서 쫓아요', 'bad', undefined, 2400);
+        break;
+      case 'crowate':
+        toast(
+          '앗, 까마귀가 작물을 먹어 버렸어요… 허수아비를 세워요',
+          'bad',
+          icons.building.scarecrow,
+          2600,
+        );
+        break;
+      case 'shoo': {
+        farm.effectShoo(e.x, e.z);
+        const p = farm.toScreen(e.x, e.z, 1);
+        floatAt(p.x, p.y, '훠이!');
+        break;
+      }
+      case 'bug':
+        if (Math.random() < 0.5)
+          toast('작물에 벌레가 생겼어요! 수확 도구로 잡아요', 'bad', undefined, 2200);
+        break;
+      case 'ship':
+        toast(
+          e.arrived ? '화물선이 도착했어요! 주문 탭에서 상자를 채워요' : '화물선이 떠났어요',
+          e.arrived ? 'good' : 'info',
+          undefined,
+          2800,
+        );
+        break;
+      case 'shipdone':
+        confetti();
+        toast(`화물선 출항! +${fmt(e.reward)} 코인`, 'good', icons.coin, 3000);
+        break;
+      case 'festivaldone':
+        confetti();
+        toast(`축제 대성공! +${fmt(e.reward)} 코인`, 'good', icons.star, 3000);
+        break;
+      case 'discover':
+        if (e.item !== 'golden')
+          toast(`도감에 새로 등록: ${ITEMS[e.item].name}`, 'good', icons.item[e.item]);
+        break;
+      default:
+        break;
     }
   }
 }
 
 // ---------- 모달 ----------
-function openModal(html: string, bind: (card: HTMLElement) => void): void {
+function openModal(html: string, bind: (card: HTMLElement) => void, wide = false): void {
   modalOpen = true;
   const card = $('modal-card');
+  card.classList.toggle('wide', wide);
   card.innerHTML = html;
   $('modal').hidden = false;
   bind(card);
-  card.querySelector<HTMLElement>('.btn:not([disabled])')?.focus();
 }
 function closeModal(): void {
   modalOpen = false;
+  panelUid = null;
   $('modal').hidden = true;
 }
 $('modal').addEventListener('pointerdown', (e) => {
   if (e.target === $('modal')) closeModal();
 });
+const bindClose = (card: HTMLElement) =>
+  card.querySelector('[data-close]')?.addEventListener('click', closeModal);
 
 function confetti(): void {
   const cols = ['#ffd25a', '#8fd65c', '#f25c7a', '#5aaee8', '#ff9f43', '#ffffff'];
@@ -203,23 +324,41 @@ function confetti(): void {
   }
 }
 
+const unlockCard = (img: string, name: string, dim = false) =>
+  `<div class="unlock ${dim ? 'dim' : ''}">${ico(img)}${name}</div>`;
+
 function showLevelUp(level: number): void {
   const unlocks = [
     ...Object.values(CROPS)
       .filter((c) => c.unlockLevel === level)
-      .map((c) => `<div class="unlock">${ico(icons.item[c.id])}${c.name} 씨앗</div>`),
+      .map((c) => unlockCard(icons.item[c.id], `${c.name} 씨앗`)),
     ...Object.values(BUILDINGS)
       .filter((b) => b.unlockLevel === level)
-      .map((b) => `<div class="unlock">${ico(icons.building[b.id])}${b.name}</div>`),
+      .map((b) => unlockCard(icons.building[b.id], b.name)),
   ];
+  if (level === G.FESTIVAL_LEVEL) unlocks.push(unlockCard(icons.star, '계절 축제'));
+  if (level === G.SHIP_LEVEL) unlocks.push(unlockCard(icons.coin, '화물선'));
+  if (level === 10 || level === 25) unlocks.push(unlockCard(icons.villager[1], '주문 칸 +1'));
   confetti();
   openModal(
     `${ico(icons.star, 'hero')}<h2>레벨 ${level} 달성!</h2>
      ${unlocks.length ? `<p>새로 열렸어요</p><div class="unlocks">${unlocks.join('')}</div>` : '<p>농장이 무럭무럭 자라고 있어요.</p>'}
      <div class="buttons"><button class="btn orange" data-close>좋아요!</button></div>`,
-    (card) => card.querySelector('[data-close]')?.addEventListener('click', closeModal),
+    bindClose,
   );
   renderPicker();
+}
+
+function showSeason(se: Season, withered: number): void {
+  const crops = CROP_ORDER.filter((c) => CROPS[c].seasons.includes(se));
+  openModal(
+    `<div class="hero sicon">${SVG[se]}</div><h2>${SEASON_NAME[se]}이 왔어요</h2>
+     <p>${withered ? `제철이 지난 작물 ${withered}칸이 시들었어요. 수확 도구로 치워 주세요.<br/>` : ''}이번 계절에 심을 수 있는 작물</p>
+     <div class="unlocks">${crops.map((c) => unlockCard(icons.item[c], CROPS[c].name, CROPS[c].unlockLevel > state.level)).join('')}</div>
+     ${state.festival ? `<p><b>${G.FESTIVAL_NAME[se]}</b>가 열렸어요! 목표 탭에서 확인하세요.</p>` : ''}
+     <div class="buttons"><button class="btn orange" data-close>좋아요</button></div>`,
+    bindClose,
+  );
 }
 
 function showBuyPlot(x: number, z: number): void {
@@ -227,24 +366,23 @@ function showBuyPlot(x: number, z: number): void {
   const short = state.coins < price;
   openModal(
     `${ico(icons.coin, 'hero')}<h2>땅 넓히기</h2>
-     <p>울타리 밖 ${PLOT}×${PLOT} 구역을 <b>${price}코인</b>에 살까요?<br/>지금 가진 코인: ${state.coins.toLocaleString('ko-KR')}</p>
-     <div class="buttons"><button class="btn ghost" data-no>취소</button><button class="btn green" data-yes ${short ? 'disabled' : ''}>${short ? '코인 부족' : '구매하기'}</button></div>`,
+     <p>울타리 밖 ${PLOT}×${PLOT} 구역을 <b>${fmt(price)}코인</b>에 살까요?<br/>지금 가진 코인: ${fmt(state.coins)}</p>
+     <div class="buttons"><button class="btn ghost" data-close>취소</button><button class="btn green" data-yes ${short ? 'disabled' : ''}>${short ? '코인 부족' : '구매하기'}</button></div>`,
     (card) => {
-      card.querySelector('[data-no]')?.addEventListener('click', closeModal);
+      bindClose(card);
       card.querySelector('[data-yes]')?.addEventListener('click', () => {
         const r = G.buyPlot(state, x, z);
         closeModal();
         if (r.ok) {
           toast('새 땅을 샀어요!', 'good', icons.tool.till);
+          const [ox, oz] = G.plotOrigin(x, z);
           for (const [dx, dz] of [
             [0, 0],
             [1, 0],
             [0, 1],
             [1, 1],
-          ]) {
-            const [ox, oz] = G.plotOrigin(x, z);
+          ])
             farm.effectBuild(ox + dx, oz + dz);
-          }
           handleEvents(r.events);
         } else toast(r.reason, 'bad');
       });
@@ -252,62 +390,176 @@ function showBuyPlot(x: number, z: number): void {
   );
 }
 
+function recipeRow(b: G.Building, i: number): string {
+  const r = BUILDINGS[b.type].recipes[i];
+  const ins = Object.entries(r.inputs) as [ItemId, number][];
+  const can = ins.every(([k, n]) => state.inv[k] >= n);
+  const cur = b.recipe === i;
+  const status = cur ? (b.working ? ' · 만드는 중' : can ? '' : ' · 재료 부족') : '';
+  return `<button class="recipe ${cur ? 'on' : ''}" data-recipe="${i}">
+    <span class="ins">${ins.length ? ins.map(([k, n]) => `<span class="chip ${state.inv[k] >= n ? 'ok' : 'lack'}">${itemIco(k)}${n}</span>`).join('') : '<span class="free">재료 없이</span>'}</span>
+    <span class="arrow">→</span>
+    <span class="chip out">${itemIco(r.output)}${r.qty > 1 ? r.qty : ''}</span>
+    <span class="time">${Math.round(G.recipeTime(b, i))}초${status}</span>
+  </button>`;
+}
+
+function showBuilding(uid: number): void {
+  const b = state.buildings.find((q) => q.uid === uid);
+  if (!b) return closeModal();
+  const def = BUILDINGS[b.type];
+  const r = def.recipes[b.recipe];
+  const count = G.storedCount(b);
+  const upCost = def.upgrade[b.level - 1];
+  const out = Object.entries(b.out) as [ItemId, number][];
+  const radius = G.effectRadius(b);
+  const radiusText = radius
+    ? `<p class="small">영향 범위: 주변 ${radius * 2 + 1}×${radius * 2 + 1}칸</p>`
+    : '';
+  let upText = '';
+  if (def.upgrade.length) {
+    const what = def.recipes.length ? '생산 20% 빨라짐 · 보관 +2' : '영향 범위 확대';
+    upText = upCost
+      ? `<div class="upgrade"><div><b>${b.level + 1}단계로 업그레이드</b><span>${what}</span></div><button class="btn green small-btn" data-upgrade ${state.coins < upCost ? 'disabled' : ''}>${ico(icons.coin)}${fmt(upCost)}</button></div>`
+      : '<div class="upgrade"><div><b>최고 단계</b><span>더 이상 업그레이드할 수 없어요</span></div></div>';
+  }
+  const stars = def.upgrade.length ? `${'★'.repeat(b.level)}${'☆'.repeat(3 - b.level)}` : '';
+  openModal(
+    `${ico(icons.building[b.type], 'hero')}<h2>${def.name} <span class="lvl">${stars}</span></h2>
+     <p>${esc(def.desc)}</p>${radiusText}
+     ${def.recipes.length ? `<div class="recipes">${def.recipes.map((_, i) => recipeRow(b, i)).join('')}</div>` : ''}
+     ${r ? `<div class="prog"><i style="width:${b.working ? (b.progress / G.recipeTime(b)) * 100 : 0}%"></i></div><p class="small">보관함 ${count}/${G.buildingCapacity(b)}</p>` : ''}
+     ${out.length ? `<div class="unlocks">${out.map(([k, n]) => unlockCard(icons.item[k], `${ITEMS[k].name} ×${n}`)).join('')}</div>` : ''}
+     ${upText}
+     <div class="buttons">${out.length ? '<button class="btn orange" data-collect>모두 거두기</button>' : ''}<button class="btn ghost" data-close>닫기</button></div>`,
+    (card) => {
+      bindClose(card);
+      card.querySelector('[data-collect]')?.addEventListener('click', () => {
+        const res = G.collect(state, b.x, b.z);
+        if (res.ok) handleEvents(res.events);
+        else toast(res.reason, 'bad');
+        if (!modalOpen || panelUid === uid) showBuilding(uid);
+      });
+      card.querySelector('[data-upgrade]')?.addEventListener('click', () => {
+        const res = G.upgradeBuilding(state, uid);
+        if (res.ok) {
+          farm.effectBuild(b.x, b.z);
+          farm.poke(b.x, b.z);
+          toast(`${def.name} ${b.level}단계!`, 'good', icons.building[b.type]);
+          handleEvents(res.events);
+        } else toast(res.reason, 'bad');
+        if (!modalOpen || panelUid === uid) showBuilding(uid);
+      });
+      card.querySelectorAll<HTMLElement>('[data-recipe]').forEach((el) =>
+        el.addEventListener('click', () => {
+          G.setRecipe(state, uid, Number(el.dataset.recipe));
+          showBuilding(uid);
+        }),
+      );
+    },
+    true,
+  );
+  panelUid = uid;
+}
+
 function showMenu(): void {
   const st = state.stats;
   openModal(
     `${ico(icons.villager[GUIDE_FACE], 'hero')}<h2>윤성이네 농장</h2>
-     <p>${state.day}일차 · 레벨 ${state.level}</p>
-     <div class="stats"><div><b>${st.harvested}</b><span>수확</span></div><div><b>${st.sold}</b><span>판매</span></div><div><b>${st.ordersDone}</b><span>주문 완료</span></div></div>
+     <p>${G.year(state)}년차 ${SEASON_NAME[G.season(state)]} · ${state.day}일차 · 레벨 ${state.level}</p>
+     <div class="stats"><div><b>${fmt(st.harvested)}</b><span>수확</span></div><div><b>${fmt(st.crafted)}</b><span>가공</span></div><div><b>${fmt(st.ordersDone)}</b><span>주문 완료</span></div>
+     <div><b>${st.golden}</b><span>황금 작물</span></div><div><b>${st.ships}</b><span>화물선</span></div><div><b>${st.festivals}</b><span>축제</span></div></div>
      <div class="buttons"><button class="btn ghost" data-reset>처음부터</button><button class="btn orange" data-close>계속하기</button></div>
      <p style="margin:14px 0 0;font-size:12.5px">진행 상황은 이 브라우저에 자동 저장돼요.</p>`,
     (card) => {
-      card.querySelector('[data-close]')?.addEventListener('click', closeModal);
+      bindClose(card);
       card.querySelector('[data-reset]')?.addEventListener('click', () => {
-        clearSave();
-        state = G.newGame();
-        closeModal();
-        lastSig.orders = lastSig.inv = '';
-        renderPicker();
-        toast('새 농장을 시작했어요', 'good');
+        openModal(
+          '<h2>정말 처음부터?</h2><p>지금 농장은 모두 사라져요.</p><div class="buttons"><button class="btn ghost" data-close>아니요</button><button class="btn orange" data-yes>새로 시작</button></div>',
+          (c2) => {
+            bindClose(c2);
+            c2.querySelector('[data-yes]')?.addEventListener('click', () => {
+              clearSave();
+              state = G.newGame();
+              closeModal();
+              resetSigs();
+              renderTools();
+              toast('새 농장을 시작했어요', 'good');
+            });
+          },
+        );
       });
     },
   );
 }
 $('menu-btn').addEventListener('click', showMenu);
+$('weather-pill').addEventListener('click', () => {
+  const se = G.season(state);
+  openModal(
+    `<div class="hero sicon">${SVG[state.weather]}</div><h2>${WEATHER_NAME[state.weather]}</h2><p>${WEATHER_DESC[state.weather]}</p>
+     <p class="small">${G.year(state)}년차 ${SEASON_NAME[se]} ${G.seasonDay(state)}/${SEASON_DAYS}일 · 내일 예보: <b>${WEATHER_NAME[state.forecast]}</b></p>
+     <p>이번 계절 작물</p>
+     <div class="unlocks">${CROP_ORDER.filter((c) => CROPS[c].seasons.includes(se))
+       .map((c) => unlockCard(icons.item[c], CROPS[c].name, CROPS[c].unlockLevel > state.level))
+       .join('')}</div>
+     <div class="buttons"><button class="btn orange" data-close>닫기</button></div>`,
+    bindClose,
+  );
+});
 
 // ---------- 도구 ----------
 function renderTools(): void {
   $('tools').innerHTML = TOOLS.map(
     (t, i) =>
-      `<button class="tool ${t.id === tool ? 'on' : ''}" data-tool="${t.id}" aria-label="${t.name}"><kbd>${i + 1}</kbd>${ico(icons.tool[t.id])}<span>${t.name}</span></button>`,
+      `<button class="tool ${t.id === tool ? 'on' : ''}" data-tool="${t.id}" aria-label="${t.name}"><kbd>${i + 1}</kbd>${ico(icons.tool[t.id])}<span>${t.name}</span>${t.id === 'fert' ? `<em class="cnt">${state.inv.fertilizer}</em>` : ''}</button>`,
   ).join('');
   renderPicker();
 }
 
 function renderPicker(): void {
   const p = $('picker');
+  const se = G.season(state);
+  p.classList.toggle('stack', tool === 'build');
   if (tool === 'plant') {
-    p.innerHTML = (Object.keys(CROPS) as CropId[])
+    p.innerHTML = CROP_ORDER.map((id) => {
+      const c = CROPS[id];
+      const locked = state.level < c.unlockLevel;
+      const off = !c.seasons.includes(se);
+      const seasons = c.seasons.map((q) => SEASON_NAME[q]).join('·');
+      return `<button class="pick ${id === cropSel ? 'on' : ''} ${locked ? 'locked' : ''} ${off && !locked ? 'off' : ''}" data-crop="${id}" data-lock="Lv ${c.unlockLevel}" title="${seasons} · ${c.growTime}초 · 수확 ${c.yield}개${c.regrow ? ' · 다시 자람' : ''}">
+          ${itemIco(id)}<span class="nm">${c.name}</span><span class="cost">${ico(icons.coin)}${c.seedCost} · ${seasons}</span></button>`;
+    }).join('');
+  } else if (tool === 'build') {
+    const cats = (Object.keys(CATEGORY_NAME) as BuildingCategory[])
+      .map(
+        (k) =>
+          `<button class="cat ${k === buildCat ? 'on' : ''}" data-cat="${k}">${CATEGORY_NAME[k]}</button>`,
+      )
+      .join('');
+    const picks = BUILDING_ORDER.filter((id) => BUILDINGS[id].category === buildCat)
       .map((id) => {
-        const c = CROPS[id];
-        const locked = state.level < c.unlockLevel;
-        return `<button class="pick ${id === cropSel ? 'on' : ''} ${locked ? 'locked' : ''}" data-crop="${id}" data-lock="Lv ${c.unlockLevel}" title="${c.growTime}초 · 수확 ${c.yield}개">
-          ${ico(icons.item[id])}<span class="nm">${c.name}</span><span class="cost">${ico(icons.coin)}${c.seedCost} · ${c.growTime}초</span></button>`;
+        const b = BUILDINGS[id];
+        const locked = state.level < b.unlockLevel;
+        return `<button class="pick ${id === buildSel ? 'on' : ''} ${locked ? 'locked' : ''}" data-build="${id}" data-lock="Lv ${b.unlockLevel}" title="${esc(b.desc)}">
+          ${ico(icons.building[id])}<span class="nm">${b.name}</span><span class="cost">${ico(icons.coin)}${fmt(b.cost)}</span></button>`;
       })
       .join('');
-  } else if (tool === 'build') {
-    p.innerHTML = BUILDING_ORDER.map((id) => {
-      const b = BUILDINGS[id];
-      const locked = state.level < b.unlockLevel;
-      return `<button class="pick ${id === buildSel ? 'on' : ''} ${locked ? 'locked' : ''}" data-build="${id}" data-lock="Lv ${b.unlockLevel}" title="${esc(b.desc)}">
-          ${ico(icons.building[id])}<span class="nm">${b.name}</span><span class="cost">${ico(icons.coin)}${b.cost}</span></button>`;
-    }).join('');
+    p.innerHTML = `<div class="cats">${cats}</div><div class="picks">${picks}</div>`;
   } else p.innerHTML = '';
 }
 
 function setTool(t: ToolId): void {
   tool = t;
   renderTools();
+  if (t === 'fert' && state.inv.fertilizer === 0)
+    toast(
+      state.level >= 5
+        ? '비료가 없어요. 퇴비통(건설 → 농사 설비)에서 만들어요'
+        : '비료는 레벨 5에 퇴비통을 지으면 만들 수 있어요',
+      'info',
+      icons.item.fertilizer,
+      2600,
+    );
 }
 
 $('tools').addEventListener('click', (e) => {
@@ -318,10 +570,26 @@ $('picker').addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
   const c = el.closest<HTMLElement>('[data-crop]');
   const b = el.closest<HTMLElement>('[data-build]');
-  if (c) cropSel = c.dataset.crop as CropId;
+  const cat = el.closest<HTMLElement>('[data-cat]');
+  if (c) {
+    cropSel = c.dataset.crop as CropId;
+    const def = CROPS[cropSel];
+    if (!def.seasons.includes(G.season(state)))
+      toast(
+        `${def.name}는 ${def.seasons.map((q) => SEASON_NAME[q]).join('·')} 작물이에요. 온실 안에서는 언제든 키울 수 있어요`,
+        'info',
+        icons.item[cropSel],
+        2600,
+      );
+  }
   if (b) {
     buildSel = b.dataset.build as BuildingId;
-    toast(BUILDINGS[buildSel].desc, 'info', icons.building[buildSel]);
+    toast(BUILDINGS[buildSel].desc, 'info', icons.building[buildSel], 2400);
+  }
+  if (cat) {
+    buildCat = cat.dataset.cat as BuildingCategory;
+    const first = BUILDING_ORDER.find((id) => BUILDINGS[id].category === buildCat);
+    if (first && BUILDINGS[buildSel].category !== buildCat) buildSel = first;
   }
   renderPicker();
 });
@@ -345,62 +613,94 @@ document
   .querySelectorAll<HTMLElement>('[data-speed]')
   .forEach((b) => b.addEventListener('click', () => setSpeed(Number(b.dataset.speed))));
 
-document.querySelectorAll<HTMLElement>('[data-tab]').forEach((b) =>
-  b.addEventListener('click', () => {
-    tab = b.dataset.tab as typeof tab;
-    document
-      .querySelectorAll<HTMLElement>('[data-tab]')
-      .forEach((q) => q.classList.toggle('on', q === b));
-    $('tab-orders').hidden = tab !== 'orders';
-    $('tab-storage').hidden = tab !== 'storage';
-  }),
-);
+type Tab = 'orders' | 'storage' | 'goals';
+function setTab(t: Tab): void {
+  document
+    .querySelectorAll<HTMLElement>('[data-tab]')
+    .forEach((q) => q.classList.toggle('on', q.dataset.tab === t));
+  $('tab-orders').hidden = t !== 'orders';
+  $('tab-storage').hidden = t !== 'storage';
+  $('tab-goals').hidden = t !== 'goals';
+}
+document
+  .querySelectorAll<HTMLElement>('[data-tab]')
+  .forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab as Tab)));
 
 // ---------- 타일 조작 ----------
+function handClick(x: number, z: number, drag: boolean, t: G.Tile): G.Result | null {
+  if (!t.owned) {
+    if (drag) return null;
+    if (G.canBuyPlot(state, x, z)) showBuyPlot(x, z);
+    else toast('울타리와 맞닿은 구역부터 살 수 있어요');
+    return null;
+  }
+  if (t.crop?.bug) return G.removeBug(state, x, z);
+  if (t.crop?.withered) {
+    const r = G.removeAt(state, x, z);
+    if (r.ok) farm.effectTill(x, z);
+    return r;
+  }
+  if (t.crop && t.crop.growth >= 1) return G.harvest(state, x, z);
+  const b = G.buildingAt(state, x, z);
+  if (b) {
+    if (G.storedCount(b) > 0) return G.collect(state, x, z);
+    if (drag) return null;
+    const def = BUILDINGS[b.type];
+    if (def.category === 'decor')
+      toast(`${def.name} · ${def.desc}`, 'info', icons.building[b.type]);
+    else showBuilding(b.uid);
+    return null;
+  }
+  if (drag) return null;
+  if (t.crop)
+    toast(
+      `${CROPS[t.crop.id].name}가 자라는 중이에요 (${Math.floor(t.crop.growth * 100)}%)`,
+      'info',
+      icons.item[t.crop.id],
+    );
+  else if (t.soil) toast('심기 도구(3)로 씨앗을 심어요', 'info', icons.tool.plant);
+  else toast('밭 갈기(2)로 밭을 만들거나 건설(6)로 건물을 지어요', 'info', icons.tool.till);
+  return null;
+}
+
 function applyTool(x: number, z: number, drag: boolean): void {
   const t = G.tileAt(state, x, z);
   if (!t) return;
+  // 까마귀는 어떤 도구로든 쫓을 수 있다
+  if (G.crowAt(state, x, z)) {
+    const r = G.shooCrow(state, x, z);
+    if (r.ok) handleEvents(r.events, { x, z });
+    return;
+  }
   let r: G.Result | null = null;
   switch (tool) {
-    case 'hand': {
-      if (!t.owned) {
-        if (drag) return;
-        if (G.canBuyPlot(state, x, z)) showBuyPlot(x, z);
-        else toast('울타리와 맞닿은 구역부터 살 수 있어요');
-        return;
-      }
-      if (t.crop && t.crop.growth >= 1) r = G.harvest(state, x, z);
-      else if (t.building) {
-        const b = G.buildingAt(state, x, z);
-        if (b && b.stored > 0) r = G.collect(state, x, z);
-        else if (!drag && b) toast(buildingStatus(b), 'info', icons.building[b.type]);
-        if (!r) return;
-      } else if (!drag) {
-        if (t.crop)
-          toast(
-            `${CROPS[t.crop.id].name}가 자라는 중이에요 (${Math.floor(t.crop.growth * 100)}%)`,
-            'info',
-            icons.item[t.crop.id],
-          );
-        else if (t.soil) toast('심기 도구(3)로 씨앗을 심어요', 'info', icons.tool.plant);
-        else toast('밭 갈기(2)로 밭을 만들거나 건설(5)로 건물을 지어요', 'info', icons.tool.till);
-        return;
-      } else return;
+    case 'hand':
+      r = handClick(x, z, drag, t);
       break;
-    }
     case 'till':
       r = G.till(state, x, z);
       if (r.ok) farm.effectTill(x, z);
       break;
     case 'plant':
-      if (t.owned && !t.soil && !t.building && !t.crop && G.till(state, x, z).ok)
-        farm.effectTill(x, z);
+      if (t.owned && !t.soil && !t.building && !t.crop) {
+        const def = CROPS[cropSel];
+        if (
+          state.level >= def.unlockLevel &&
+          G.canGrowHere(state, x, z, cropSel) &&
+          G.till(state, x, z).ok
+        )
+          farm.effectTill(x, z);
+      }
       r = G.plant(state, x, z, cropSel);
       if (r.ok) farm.poke(x, z);
       break;
     case 'water':
       r = G.water(state, x, z);
       if (r.ok) farm.effectWater(x, z);
+      break;
+    case 'fert':
+      r = G.fertilize(state, x, z);
+      if (r.ok) farm.effectTill(x, z);
       break;
     case 'build':
       if (drag) return;
@@ -423,14 +723,15 @@ function applyTool(x: number, z: number, drag: boolean): void {
 
 function buildingStatus(b: G.Building): string {
   const def = BUILDINGS[b.type];
-  if (!def.recipe) return `${def.name}: 주변 8칸에 물을 주고 있어요`;
-  if (b.working)
-    return `${def.name}: 만드는 중 (${Math.ceil(def.recipe.time - b.progress)}초 남음)`;
-  if (b.stored >= def.capacity) return `${def.name}: 가득 찼어요! 클릭해서 거두세요`;
-  const need = Object.entries(def.recipe.inputs)
+  if (def.category === 'decor') return `아름다움 +${def.beauty}`;
+  const r = def.recipes[b.recipe];
+  if (!r) return def.desc;
+  if (b.working) return `만드는 중 (${Math.ceil(G.recipeTime(b) - b.progress)}초 남음)`;
+  if (G.storedCount(b) + r.qty > G.buildingCapacity(b)) return '가득 찼어요! 클릭해서 거두세요';
+  const need = Object.entries(r.inputs)
     .map(([k, n]) => `${ITEMS[k as ItemId].name} ${n}`)
     .join(' + ');
-  return `${def.name}: 재료를 기다려요 (${need})`;
+  return `재료를 기다려요 (${need})`;
 }
 
 let pointerDown = false;
@@ -448,6 +749,8 @@ window.addEventListener('pointerup', () => {
   pointerDown = false;
   lastCell = '';
 });
+let hoverCell: { x: number; z: number } | null = null;
+let hoverPos = { x: 0, y: 0 };
 canvas.addEventListener('pointerleave', () => (hoverCell = null));
 canvas.addEventListener('pointermove', (e) => {
   if (!started || modalOpen) return;
@@ -463,8 +766,33 @@ canvas.addEventListener('pointermove', (e) => {
   }
 });
 
-let hoverCell: { x: number; z: number } | null = null;
-let hoverPos = { x: 0, y: 0 };
+function cropTip(t: G.Tile): { html: string; tone: 'ok' | 'bad' | 'info' } {
+  const c = t.crop as G.Crop;
+  const def = CROPS[c.id];
+  if (c.withered)
+    return {
+      html: `<div class="t">${itemIco(def.id)}시든 ${def.name}</div><div class="sub">수확 도구로 치워요</div>`,
+      tone: tool === 'hand' || tool === 'remove' ? 'ok' : 'info',
+    };
+  if (c.bug)
+    return {
+      html: `<div class="t">${itemIco(def.id)}${def.name}에 벌레!</div><div class="sub">수확 도구로 잡아야 다시 자라요</div>`,
+      tone: tool === 'hand' ? 'ok' : 'bad',
+    };
+  const ready = c.growth >= 1;
+  const left = ((1 - c.growth) * def.growTime) / (c.watered ? 2 : 1) / (t.fert ? 1.25 : 1);
+  let html = `<div class="t">${itemIco(def.id)}${def.name} ${ready ? '· 수확 가능!' : `· ${Math.floor(c.growth * 100)}%`}</div>`;
+  if (!ready)
+    html += `<div class="bar"><i style="width:${c.growth * 100}%"></i></div><div class="sub">${c.watered ? '촉촉해요' : '물을 주면 2배 빨라요'}${t.fert ? ' · 비료' : ''} · 약 ${Math.ceil(left)}초</div>`;
+  else if (t.fert) html += '<div class="sub">비료 효과로 품질이 좋아요</div>';
+  const tone =
+    (tool === 'hand' && ready) || (tool === 'water' && !c.watered && !ready)
+      ? 'ok'
+      : tool === 'remove'
+        ? 'bad'
+        : 'info';
+  return { html, tone };
+}
 
 function refreshHover(): void {
   const tip = $('tooltip');
@@ -481,7 +809,10 @@ function refreshHover(): void {
   let html: string;
   let ghost: BuildingId | null = null;
   const b = G.buildingAt(state, c.x, c.z);
-  if (!t.owned) {
+  if (G.crowAt(state, c.x, c.z)) {
+    tone = 'bad';
+    html = '<div class="t">까마귀!</div><div class="sub">클릭해서 쫓아요</div>';
+  } else if (!t.owned) {
     const [ox, oz] = G.plotOrigin(c.x, c.z);
     cells = [
       [ox, oz],
@@ -492,96 +823,113 @@ function refreshHover(): void {
     const can = G.canBuyPlot(state, c.x, c.z);
     tone = can && tool === 'hand' ? 'ok' : 'bad';
     html = can
-      ? `<div class="t">${ico(icons.coin)}판매 중인 땅 · ${G.plotPrice(state)}코인</div><div class="sub">수확 도구(1)로 클릭해서 구매</div>`
+      ? `<div class="t">${ico(icons.coin)}판매 중인 땅 · ${fmt(G.plotPrice(state))}코인</div><div class="sub">수확 도구(1)로 클릭해서 구매</div>`
       : '<div class="t">아직 살 수 없는 땅</div><div class="sub">울타리와 맞닿은 땅부터 넓힐 수 있어요</div>';
   } else if (b) {
     const def = BUILDINGS[b.type];
-    const r = def.recipe;
-    html = `<div class="t">${ico(icons.building[b.type])}${def.name}</div>`;
-    if (r?.output) {
-      html += `<div class="sub">${ITEMS[r.output].name} ${b.stored}/${def.capacity}</div>`;
+    const r = def.recipes[b.recipe];
+    html = `<div class="t">${ico(icons.building[b.type])}${def.name} ${def.upgrade.length ? '★'.repeat(b.level) : ''}</div>`;
+    if (r) {
+      html += `<div class="sub">${ITEMS[r.output].name} · 보관 ${G.storedCount(b)}/${G.buildingCapacity(b)}</div>`;
       html += b.working
-        ? `<div class="bar"><i style="width:${(b.progress / r.time) * 100}%"></i></div>`
-        : `<div class="sub">${buildingStatus(b).split(': ')[1]}</div>`;
-    } else html += '<div class="sub">주변 8칸 자동 물 주기</div>';
-    tone = tool === 'hand' && b.stored > 0 ? 'ok' : tool === 'remove' ? 'bad' : 'info';
+        ? `<div class="bar"><i style="width:${(b.progress / G.recipeTime(b)) * 100}%"></i></div>`
+        : `<div class="sub">${buildingStatus(b)}</div>`;
+      html += '<div class="sub">클릭: 거두기 · 레시피 · 업그레이드</div>';
+    } else html += `<div class="sub">${buildingStatus(b)}</div>`;
+    tone = tool === 'hand' && G.storedCount(b) > 0 ? 'ok' : tool === 'remove' ? 'bad' : 'info';
   } else if (t.crop) {
-    const def = CROPS[t.crop.id];
-    const ready = t.crop.growth >= 1;
-    const left = ((1 - t.crop.growth) * def.growTime) / (t.crop.watered ? 2 : 1);
-    html = `<div class="t">${ico(icons.item[def.id])}${def.name} ${ready ? '· 수확 가능!' : `· ${Math.floor(t.crop.growth * 100)}%`}</div>`;
-    if (!ready)
-      html += `<div class="bar"><i style="width:${t.crop.growth * 100}%"></i></div><div class="sub">${t.crop.watered ? '촉촉해요' : '물을 주면 2배 빨라요'} · 약 ${Math.ceil(left)}초</div>`;
-    tone =
-      (tool === 'hand' && ready) || (tool === 'water' && !t.crop.watered && !ready)
-        ? 'ok'
-        : tool === 'remove'
-          ? 'bad'
-          : 'info';
+    ({ html, tone } = cropTip(t));
   } else {
-    html = t.soil ? '<div class="t">갈아 둔 밭</div>' : '<div class="t">빈 풀밭</div>';
+    html = t.soil
+      ? `<div class="t">갈아 둔 밭${t.fert ? ' · 비료' : ''}</div>`
+      : '<div class="t">빈 풀밭</div>';
+    const def = CROPS[cropSel];
     const okTill = tool === 'till' && !t.soil;
     const okPlant =
       tool === 'plant' &&
-      state.level >= CROPS[cropSel].unlockLevel &&
-      state.coins >= CROPS[cropSel].seedCost;
+      state.level >= def.unlockLevel &&
+      state.coins >= def.seedCost &&
+      G.canGrowHere(state, c.x, c.z, cropSel);
+    const okFert = tool === 'fert' && t.soil && !t.fert && state.inv.fertilizer > 0;
     const okBuild =
       tool === 'build' &&
       state.level >= BUILDINGS[buildSel].unlockLevel &&
       state.coins >= BUILDINGS[buildSel].cost;
+    if (tool === 'plant' && !G.canGrowHere(state, c.x, c.z, cropSel))
+      html += `<div class="sub">${def.name}는 지금 제철이 아니에요</div>`;
     if (tool === 'build') ghost = buildSel;
     tone =
-      okTill || okPlant || okBuild
+      okTill || okPlant || okBuild || okFert
         ? 'ok'
         : tool === 'remove' && t.soil
           ? 'bad'
-          : tool === 'build'
+          : tool === 'build' || tool === 'plant'
             ? 'bad'
             : 'info';
   }
   farm.setHover(cells, tone, ghost);
   tip.innerHTML = html;
   tip.hidden = false;
-  tip.style.left = `${Math.min(hoverPos.x, innerWidth - 240)}px`;
-  tip.style.top = `${Math.min(hoverPos.y, innerHeight - 120)}px`;
+  tip.style.left = `${Math.min(hoverPos.x, innerWidth - 260)}px`;
+  tip.style.top = `${Math.min(hoverPos.y, innerHeight - 130)}px`;
 }
 
 // ---------- 패널 ----------
-const lastSig = { orders: '', inv: '' };
+const lastSig = { orders: '', inv: '', goals: '', ship: '' };
+function resetSigs(): void {
+  lastSig.orders = lastSig.inv = lastSig.goals = lastSig.ship = '';
+}
 
-function renderPanels(): void {
-  const avail = new Set(G.availableItems(state));
-  const ordSig = JSON.stringify([state.orders, ITEM_ORDER.map((k) => state.inv[k])]);
-  if (ordSig !== lastSig.orders) {
-    lastSig.orders = ordSig;
-    const ready = state.orders.filter((o) => G.canFulfill(state, o)).length;
-    const badge = $('order-count');
-    badge.textContent = String(state.orders.length);
-    badge.classList.toggle('ready', ready > 0);
-    $('orders').innerHTML = state.orders.length
-      ? state.orders
-          .map((o) => {
-            const v = VILLAGERS[o.villager];
-            const can = G.canFulfill(state, o);
-            const need = o.lines
-              .map((l) => {
-                const have = state.inv[l.item];
-                return `<span class="chip ${have >= l.qty ? 'ok' : 'lack'}">${ico(icons.item[l.item])}${Math.min(have, l.qty)}/${l.qty}</span>`;
-              })
-              .join('');
-            return `<div class="order ${can ? 'can' : ''}">${ico(icons.villager[o.villager], 'face')}
-              <div><div class="who">${esc(v.name)}</div><div class="need">${need}</div>
-              <div class="foot"><span class="reward">${ico(icons.coin)}${o.reward}<span class="xp">${ico(icons.star)}${o.xp}</span></span>
-              <button class="deliver" data-order="${o.id}" ${can ? '' : 'disabled'}>납품</button></div></div>
-              <button class="discard" data-discard="${o.id}" title="주문 거절" aria-label="주문 거절">✕</button></div>`;
-          })
-          .join('')
-      : `<div class="empty">곧 새 주문이 들어와요… (${Math.ceil(Math.max(0, state.nextOrderIn))}초)</div>`;
-  }
-  const invSig = JSON.stringify([state.inv, state.priceMult, [...avail]]);
-  if (invSig !== lastSig.inv) {
-    lastSig.inv = invSig;
-    $('inventory').innerHTML = `<div class="items">${ITEM_ORDER.map((k) => {
+/** 게임 안 시간으로 남은 시간 표시. */
+const timeLeft = (sec: number) => {
+  const h = Math.ceil(((sec / DAY_LENGTH) * 24) | 0);
+  return h >= 1 ? `${h}시간` : '곧';
+};
+
+function renderShip(tNow: number): string {
+  const sh = state.ship;
+  if (!sh)
+    return state.level >= G.SHIP_LEVEL
+      ? `<div class="ship empty-ship">화물선이 ${timeLeft(state.nextShipAt - tNow)} 뒤에 와요</div>`
+      : '';
+  const crates = sh.crates
+    .map((c, i) => {
+      const cls = c.filled ? 'filled' : state.inv[c.item] >= c.qty ? 'can' : '';
+      return `<button class="crate ${cls}" data-crate="${i}" ${c.filled ? 'disabled' : ''} title="${ITEMS[c.item].name} ${c.qty}개">${itemIco(c.item)}<span>${c.filled ? '✓' : `${Math.min(state.inv[c.item], c.qty)}/${c.qty}`}</span></button>`;
+    })
+    .join('');
+  return `<div class="ship"><div class="ship-head"><b>화물선</b><span>${timeLeft(sh.leaveAt - tNow)} 뒤 출항 · ${ico(icons.coin)}${fmt(sh.reward)}</span></div><div class="crates">${crates}</div></div>`;
+}
+
+function renderOrder(o: G.Order, tNow: number): string {
+  const v = VILLAGERS[o.villager];
+  const can = G.canFulfill(state, o);
+  const need = o.lines
+    .map((l) => {
+      const have = state.inv[l.item];
+      return `<span class="chip ${have >= l.qty ? 'ok' : 'lack'}" title="${ITEMS[l.item].name}">${itemIco(l.item)}${Math.min(have, l.qty)}/${l.qty}</span>`;
+    })
+    .join('');
+  const express = o.expires
+    ? `<span class="express">특급 · ${timeLeft(o.expires - tNow)}</span>`
+    : '';
+  return `<div class="order ${can ? 'can' : ''} ${o.expires ? 'exp' : ''}">${ico(icons.villager[o.villager], 'face')}
+    <div><div class="who">${esc(v.name)} ${express}</div><div class="need">${need}</div>
+    <div class="foot"><span class="reward">${ico(icons.coin)}${fmt(o.reward)}<span class="xp">${ico(icons.star)}${o.xp}</span></span>
+    <button class="deliver" data-order="${o.id}" ${can ? '' : 'disabled'}>납품</button></div></div>
+    <button class="discard" data-discard="${o.id}" title="주문 거절" aria-label="주문 거절">✕</button></div>`;
+}
+
+function renderStorage(): string {
+  const used = G.storageUsed(state);
+  const shown = ITEM_ORDER.filter((k) => state.inv[k] > 0 || state.codex[k]);
+  const upCost = G.storageUpgradeCost(state);
+  const market =
+    state.hot || state.glut
+      ? `<div class="market">${state.hot ? `<span class="hot">${itemIco(state.hot)}오늘의 인기 ${ITEMS[state.hot].name} ×1.7</span>` : ''}${state.glut ? `<span class="glut">${itemIco(state.glut)}공급 과잉 ${ITEMS[state.glut].name} ×0.6</span>` : ''}</div>`
+      : '';
+  const items = shown
+    .map((k) => {
       const it = ITEMS[k];
       const p = G.price(state, k);
       const trend = state.priceMult[k] - state.prevMult[k];
@@ -592,34 +940,149 @@ function renderPanels(): void {
             ? '<span class="down">▼</span>'
             : '';
       const has = state.inv[k];
-      const locked = !avail.has(k) && has === 0;
-      return `<div class="item ${locked ? 'locked' : ''}">${ico(icons.item[k])}<span class="name">${it.name}</span><span class="qty">${has}</span>
-          <div class="row"><span class="price">${ico(icons.coin)}${p}${arrow}</span>
-          <span class="sell"><button data-sell="${k}" data-n="1" ${has ? '' : 'disabled'}>1</button><button data-sell="${k}" data-n="all" ${has ? '' : 'disabled'}>전부</button></span></div></div>`;
-    }).join('')}</div><p class="market-note">시세는 매일 아침 바뀌어요. ▲ 오름 · ▼ 내림</p>`;
+      const tag =
+        k === state.hot
+          ? '<b class="tag hot">인기</b>'
+          : k === state.glut
+            ? '<b class="tag glut">과잉</b>'
+            : '';
+      return `<div class="item">${itemIco(k)}<span class="name">${it.name}${tag}</span><span class="qty">${has}</span>
+        <div class="row"><span class="price">${ico(icons.coin)}${p}${arrow}</span>
+        <span class="sell"><button data-sell="${k}" data-n="1" ${has ? '' : 'disabled'}>1</button><button data-sell="${k}" data-n="all" ${has ? '' : 'disabled'}>전부</button></span></div></div>`;
+    })
+    .join('');
+  return (
+    `<div class="store"><div class="store-bar"><i style="width:${Math.min(100, (used / state.storageCap) * 100)}%" class="${used >= state.storageCap ? 'full' : ''}"></i></div>
+     <div class="store-row"><span>창고 ${used}/${state.storageCap}</span><button class="mini-btn" data-storage ${state.coins < upCost ? 'disabled' : ''}>확장 +75 · ${ico(icons.coin)}${fmt(upCost)}</button></div></div>` +
+    market +
+    (items
+      ? `<div class="items">${items}</div>`
+      : '<div class="empty">아직 창고가 비어 있어요</div>') +
+    `<p class="market-note">많이 팔수록 그날 값이 조금씩 내려가요. 제철이 아닌 작물은 30% 비싸게 팔려요. 아름다움 보너스 +${Math.round(G.beautyBonus(state) * 100)}%.</p>`
+  );
+}
+
+function renderGoals(claim: ReturnType<typeof G.claimableAchievements>): string {
+  const f = state.festival;
+  const fest = f
+    ? `<div class="fest ${f.complete ? 'done' : ''}"><div class="fest-head"><b>${G.FESTIVAL_NAME[f.season]}</b><span>${f.complete ? '성공!' : `이번 ${SEASON_NAME[f.season]} 안에 · ${ico(icons.coin)}${fmt(f.reward)}`}</span></div>
+       ${f.lines
+         .map(
+           (l, i) =>
+             `<div class="fest-line">${itemIco(l.item)}<span>${ITEMS[l.item].name}</span><div class="bar2"><i style="width:${(l.done / l.qty) * 100}%"></i></div><span class="n">${l.done}/${l.qty}</span><button class="mini-btn" data-fest="${i}" ${f.complete || l.done >= l.qty || state.inv[l.item] === 0 ? 'disabled' : ''}>내기</button></div>`,
+         )
+         .join('')}</div>`
+    : `<div class="fest locked">계절 축제는 레벨 ${G.FESTIVAL_LEVEL}부터 열려요</div>`;
+  const claimIds = new Set(claim.map((a) => a.id));
+  const achs = ACHIEVEMENTS.map((a) => {
+    const p = Math.min(a.goal, G.achievementProgress(state, a));
+    const done = state.achievements[a.id];
+    const can = claimIds.has(a.id);
+    return `<div class="ach ${done ? 'done' : can ? 'can' : ''}"><div><b>${a.name}</b><span>${a.desc}</span><div class="bar2"><i style="width:${(p / a.goal) * 100}%"></i></div></div>
+      ${done ? '<span class="got">✓</span>' : `<button class="mini-btn" data-ach="${a.id}" ${can ? '' : 'disabled'}>${ico(icons.coin)}${fmt(a.reward)}</button>`}</div>`;
+  }).join('');
+  const found = ITEM_ORDER.filter((k) => state.codex[k]).length;
+  const codex = ITEM_ORDER.map(
+    (k) =>
+      `<div class="cx ${state.codex[k] ? '' : 'unk'}" title="${state.codex[k] ? ITEMS[k].name : '???'}">${itemIco(k)}</div>`,
+  ).join('');
+  return `${fest}<h4>업적</h4><div class="achs">${achs}</div><h4>도감 <small>${found}/${ITEM_ORDER.length}</small></h4><div class="codex">${codex}</div>`;
+}
+
+function renderPanels(): void {
+  const invKey = ITEM_ORDER.map((k) => state.inv[k]).join(',');
+  const tNow = G.now(state);
+  const tick5 = Math.floor(tNow / 5);
+
+  const shipSig = JSON.stringify([state.ship, invKey, tick5]);
+  if (shipSig !== lastSig.ship) {
+    lastSig.ship = shipSig;
+    $('ship').innerHTML = renderShip(tNow);
+  }
+  const ordSig = JSON.stringify([state.orders, invKey, tick5]);
+  if (ordSig !== lastSig.orders) {
+    lastSig.orders = ordSig;
+    const shipReady =
+      state.ship?.crates.some((c) => !c.filled && state.inv[c.item] >= c.qty) ?? false;
+    const ready = state.orders.some((o) => G.canFulfill(state, o)) || shipReady;
+    const badge = $('order-count');
+    badge.textContent = String(state.orders.length);
+    badge.classList.toggle('ready', ready);
+    $('orders').innerHTML = state.orders.length
+      ? state.orders.map((o) => renderOrder(o, tNow)).join('')
+      : `<div class="empty">곧 새 주문이 들어와요… (${Math.ceil(Math.max(0, state.nextOrderIn))}초)</div>`;
+  }
+  const invSig = JSON.stringify([
+    invKey,
+    state.priceMult,
+    state.soldToday,
+    state.hot,
+    state.glut,
+    state.storageCap,
+    G.beauty(state),
+    state.codex,
+    state.coins >= G.storageUpgradeCost(state),
+  ]);
+  if (invSig !== lastSig.inv) {
+    lastSig.inv = invSig;
+    $('inventory').innerHTML = renderStorage();
+  }
+  const claim = G.claimableAchievements(state);
+  const goalSig = JSON.stringify([
+    state.festival,
+    invKey,
+    state.achievements,
+    claim.map((a) => a.id),
+    state.stats,
+    state.codex,
+    state.level,
+    G.beauty(state),
+  ]);
+  if (goalSig !== lastSig.goals) {
+    lastSig.goals = goalSig;
+    const f = state.festival;
+    const festReady =
+      !!f && !f.complete && f.lines.some((l) => l.done < l.qty && state.inv[l.item] > 0);
+    const n = claim.length + (festReady ? 1 : 0);
+    const gb = $('goal-count');
+    gb.textContent = String(n);
+    gb.hidden = n === 0;
+    gb.classList.add('ready');
+    $('goals').innerHTML = renderGoals(claim);
   }
 }
 
 $('side').addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
-  const d = el.closest<HTMLElement>('[data-order]');
-  const x = el.closest<HTMLElement>('[data-discard]');
-  const s = el.closest<HTMLElement>('[data-sell]');
+  const q = (sel: string) => el.closest<HTMLElement>(sel);
   const rect = el.getBoundingClientRect();
   const from = { x: rect.left + rect.width / 2, y: rect.top };
+  let r: G.Result | null = null;
+  const d = q('[data-order]');
+  const x = q('[data-discard]');
+  const s = q('[data-sell]');
+  const cr = q('[data-crate]');
+  const fe = q('[data-fest]');
+  const ac = q('[data-ach]');
   if (d) {
-    const r = G.fulfillOrder(state, Number(d.dataset.order));
-    if (r.ok) {
-      toast('납품 완료! 고마워요', 'good', icons.tool.hand);
-      handleEvents(r.events, undefined, from);
-    } else toast(r.reason, 'bad');
-  } else if (x) {
-    G.discardOrder(state, Number(x.dataset.discard));
-  } else if (s) {
+    r = G.fulfillOrder(state, Number(d.dataset.order));
+    if (r.ok) toast('납품 완료! 고마워요', 'good', icons.tool.hand);
+  } else if (x) G.discardOrder(state, Number(x.dataset.discard));
+  else if (s) {
     const item = s.dataset.sell as ItemId;
-    const n = s.dataset.n === 'all' ? state.inv[item] : 1;
-    const r = G.sell(state, item, n);
+    r = G.sell(state, item, s.dataset.n === 'all' ? state.inv[item] : 1);
+  } else if (cr) {
+    r = G.fillCrate(state, Number(cr.dataset.crate));
+    if (r.ok) toast('상자를 채웠어요', 'good');
+  } else if (fe) r = G.deliverFestival(state, Number(fe.dataset.fest));
+  else if (ac) r = G.claimAchievement(state, ac.dataset.ach as string);
+  else if (q('[data-storage]')) {
+    r = G.upgradeStorage(state);
+    if (r.ok) toast(`창고가 넓어졌어요 (${state.storageCap}칸)`, 'good');
+  }
+  if (r) {
     if (r.ok) handleEvents(r.events, undefined, from);
+    else toast(r.reason, 'bad');
   }
 });
 
@@ -628,15 +1091,17 @@ function setText(id: string, v: string): void {
   const el = $(id);
   if (el.textContent !== v) el.textContent = v;
 }
-
+let lastWeatherKey = '';
 function renderTop(): void {
-  setText('coins', state.coins.toLocaleString('ko-KR'));
+  setText('coins', fmt(state.coins));
   setText('level', String(state.level));
   const xp = G.xpProgress(state);
   $('lv-ring').style.setProperty('--p', String(Math.round(xp.ratio * 100)));
   setText(
     'xptext',
-    state.level >= MAX_LEVEL ? '최고 레벨' : `${state.xp - LEVEL_XP[state.level - 1]} / ${xp.need}`,
+    state.level >= MAX_LEVEL
+      ? '최고 레벨'
+      : `${fmt(state.xp - LEVEL_XP[state.level - 1])} / ${fmt(xp.need)}`,
   );
   setText('day', `${state.day}일차`);
   const frac = state.time / DAY_LENGTH;
@@ -645,27 +1110,45 @@ function renderTop(): void {
     'time',
     `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`,
   );
-  // 정오에 해가 위, 자정에 달이 위
   $('dial').style.transform = `rotate(${(frac - 0.5) * 360}deg)`;
+  const se = G.season(state);
+  setText('season', `${SEASON_NAME[se]} ${G.seasonDay(state)}일`);
+  setText('weather', WEATHER_NAME[state.weather]);
+  const wk = `${se}${state.weather}`;
+  if (wk !== lastWeatherKey) {
+    lastWeatherKey = wk;
+    $('season-icon').innerHTML = SVG[state.weather === 'sunny' ? se : state.weather];
+  }
+  setText('beauty', String(G.beauty(state)));
+  setText('beauty-bonus', `판매 +${Math.round(G.beautyBonus(state) * 100)}%`);
 }
 
 // ---------- 안내 ----------
 function currentTip(): string {
   const s = state;
-  if (s.level >= 4) return '';
+  if (s.crows.length)
+    return '<b>까마귀</b>가 왔어요! 아무 도구로나 클릭해서 쫓아요. 허수아비가 있으면 오지 않아요.';
+  if (s.tiles.some((t) => t.crop?.bug))
+    return '작물에 <b>벌레</b>가 붙었어요. <b>수확(1)</b> 도구로 눌러 잡아요.';
+  if (s.tiles.some((t) => t.crop?.withered))
+    return '시든 작물은 <b>수확(1)</b> 도구로 눌러 치워요.';
+  if (G.storageFree(s) < 10) return '창고가 거의 찼어요! <b>창고</b> 탭에서 팔거나 넓혀요.';
+  if (s.level >= 6) return '';
   const crops = s.tiles.filter((t) => t.crop);
   const ready = crops.some((t) => t.crop && t.crop.growth >= 1);
-  const canOrder = s.orders.some((o) => G.canFulfill(s, o));
-  if (canOrder) return '오른쪽 <b>주문</b>을 <b>납품</b>하면 시장보다 훨씬 많이 받아요!';
+  if (s.orders.some((o) => G.canFulfill(s, o)))
+    return '오른쪽 <b>주문</b>을 <b>납품</b>하면 시장보다 훨씬 많이 받아요!';
   if (ready) return '반짝이는 작물을 <b>수확(1)</b> 도구로 눌러요. 끌면 한 번에 여러 칸!';
-  if (crops.length === 0) return '<b>심기(3)</b>를 고르고 갈아 둔 밭을 눌러 당근을 심어 봐요.';
-  if (crops.some((t) => t.crop && !t.crop.watered))
+  if (crops.length === 0) return '<b>심기(3)</b>를 고르고 갈아 둔 밭을 눌러 씨앗을 심어 봐요.';
+  if (crops.some((t) => t.crop && !t.crop.watered) && s.weather !== 'rain')
     return '<b>물 주기(4)</b>로 적셔 주면 두 배 빨리 자라요.';
   if (s.level >= 2 && !s.buildings.length)
-    return '레벨 2가 됐어요! <b>건설(5)</b>로 닭장을 지어 봐요.';
+    return '레벨 2가 됐어요! <b>건설(6)</b>로 닭장을 지어 봐요.';
+  if (s.level >= 3 && !s.buildings.some((b) => b.type === 'scarecrow'))
+    return '<b>허수아비</b>(건설 → 농사 설비)를 세우면 까마귀가 오지 않아요.';
   if (s.coins >= G.plotPrice(s) + 40)
     return '울타리 밖 <b>동전 표지판</b> 땅을 누르면 농장을 넓힐 수 있어요.';
-  return '작물이 자라는 동안 <b>밭 갈기(2)</b>로 밭을 늘려 둬요.';
+  return '작물마다 <b>제철</b>이 있어요. 위쪽 날씨 칸을 누르면 이번 계절 작물을 볼 수 있어요.';
 }
 
 // ---------- 시작 ----------
@@ -678,7 +1161,7 @@ function start(fresh: boolean): void {
   $('title').classList.add('out');
   setTimeout(() => ($('title').hidden = true), 520);
   for (const id of ['hud-left', 'hud-right', 'side', 'toolbar']) $(id).hidden = false;
-  farm.camera.position.set(0, 18.5, 20);
+  farm.camera.position.set(0, 24, 26);
   farm.controls.target.set(0, 0, 1);
   renderTools();
   setSpeed(1);
@@ -708,24 +1191,39 @@ const timer = new THREE.Timer();
 timer.connect(document);
 let titleAngle = 0.4;
 let tipShown = '';
+let panelTimer = 0;
+let fertShown = -1;
 farm.renderer.setAnimationLoop(() => {
   timer.update();
   const dt = Math.min(0.1, timer.getDelta());
   if (!started) {
     titleAngle += dt * 0.06;
-    farm.camera.position.set(Math.sin(titleAngle) * 40, 22, Math.cos(titleAngle) * 40);
+    farm.camera.position.set(Math.sin(titleAngle) * 48, 26, Math.cos(titleAngle) * 48);
     farm.controls.target.set(0, 0, 0);
     G.tick(state, dt * 0.4);
     farm.sync(state);
     farm.render(dt);
     return;
   }
-  if (!modalOpen && speed > 0) handleEvents(G.tick(state, dt * speed));
+  // 건물 창을 열어 두는 동안에도 생산은 계속된다 (다른 창은 일시정지)
+  if (speed > 0 && (!modalOpen || panelUid !== null)) handleEvents(G.tick(state, dt * speed));
   farm.sync(state);
   farm.render(dt);
   renderTop();
   renderPanels();
   refreshHover();
+  if (fertShown !== state.inv.fertilizer) {
+    fertShown = state.inv.fertilizer;
+    const cnt = document.querySelector('[data-tool="fert"] .cnt');
+    if (cnt) cnt.textContent = String(fertShown);
+  }
+  panelTimer += dt;
+  if (panelUid !== null && panelTimer > 0.4) {
+    panelTimer = 0;
+    const bar = document.querySelector<HTMLElement>('#modal-card .prog i');
+    const b = state.buildings.find((q) => q.uid === panelUid);
+    if (bar && b) bar.style.width = `${b.working ? (b.progress / G.recipeTime(b)) * 100 : 0}%`;
+  }
   const tipHtml = currentTip();
   if (tipHtml !== tipShown) {
     tipShown = tipHtml;
@@ -746,10 +1244,16 @@ if (new URLSearchParams(location.search).has('qa')) {
       get state() {
         return state;
       },
+      set state(v: G.GameState) {
+        state = v;
+        resetSigs();
+      },
       G,
       farm,
       screen: (x: number, z: number) => farm.toScreen(x, z, 0),
       setTool,
+      setTab,
+      renderTools,
     },
   });
 }

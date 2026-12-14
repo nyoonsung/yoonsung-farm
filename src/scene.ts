@@ -3,9 +3,30 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { BUILDINGS, DAY_LENGTH, GRID, PLOT, TILE, type BuildingId, type ItemId } from './data.ts';
-import { createSky, createTerrain, createWater, heightAt, POND, SEA_LEVEL, wind } from './env.ts';
-import { canBuyPlot, isNight, type GameState } from './game.ts';
+import {
+  DAY_LENGTH,
+  GRID,
+  PLOT,
+  TILE,
+  type BuildingId,
+  type ItemId,
+  type Season,
+  type Weather,
+} from './data.ts';
+import {
+  createSky,
+  createTerrain,
+  createWater,
+  FOLIAGE,
+  GROUND,
+  heightAt,
+  POND,
+  SEA_LEVEL,
+  seasonal,
+  wind,
+} from './env.ts';
+import { createBug, createCrow, createWithered } from './extras.ts';
+import { canBuyPlot, isNight, season, storedCount, type GameState } from './game.ts';
 import { bubbleTexture, sparkleTexture, type IconSet } from './icons.ts';
 import { Fx, Life } from './life.ts';
 import {
@@ -38,6 +59,7 @@ interface TileView {
   bubbleSig: string;
   sparkle: THREE.Sprite | null;
   grassSig: string;
+  bug: THREE.Group | null;
 }
 
 const HALF = (GRID * TILE) / 2;
@@ -53,7 +75,7 @@ const grassTop = (() => {
   return g;
 })();
 
-const ITEM_COLOR: Record<ItemId, number> = {
+const ITEM_COLOR: Partial<Record<ItemId, number>> = {
   carrot: 0xf07f1e,
   wheat: 0xf2cd66,
   strawberry: 0xe22b36,
@@ -99,6 +121,9 @@ export class FarmScene {
     transparent: true,
   });
   private bubbleTex = new Map<string, THREE.SpriteMaterial>();
+  private grassMats = [0x7fc152, 0x76b84b, 0x6c9a48].map((c) =>
+    seasonal(new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 })),
+  );
   private dayFactor = 1;
   readonly keys = new Set<string>();
 
@@ -129,7 +154,7 @@ export class FarmScene {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.1;
     this.controls.minDistance = 12;
-    this.controls.maxDistance = 64;
+    this.controls.maxDistance = 85;
     this.controls.minPolarAngle = 0.3;
     this.controls.maxPolarAngle = 1.18;
     this.controls.mouseButtons = {
@@ -198,6 +223,7 @@ export class FarmScene {
           transformed.z += cos(ph*0.7) * transformed.y * 0.2;`,
         );
     };
+    seasonal(bladeMat, GROUND);
     this.grass = new THREE.InstancedMesh(bladeGeo, bladeMat, GRID * GRID * BLADES);
     this.grass.receiveShadow = true;
     this.grass.frustumCulled = false;
@@ -225,6 +251,7 @@ export class FarmScene {
           bubbleSig: '',
           sparkle: null,
           grassSig: '',
+          bug: null,
         });
       }
     }
@@ -479,17 +506,15 @@ export class FarmScene {
       const z = Math.floor(i / GRID);
 
       const wet = !!t.crop?.watered;
-      const baseSig = `${t.owned}${t.soil}${wet}`;
+      const baseSig = `${t.owned}${t.soil}${wet}${t.fert}`;
       if (baseSig !== v.baseSig) {
         v.baseSig = baseSig;
         if (v.base) v.root.remove(v.base);
-        if (t.soil) v.base = createSoilBed(wet);
+        if (t.soil) v.base = createSoilBed(wet, t.fert);
         else {
           const b = new THREE.Mesh(
             grassTop,
-            t.owned
-              ? mat((x + z) % 2 ? 0x7fc152 : 0x76b84b, { flatShading: false })
-              : mat(0x6c9a48, { flatShading: false }),
+            t.owned ? this.grassMats[(x + z) % 2] : this.grassMats[2],
           );
           b.position.y = t.owned ? 0 : -0.12;
           b.receiveShadow = true;
@@ -503,20 +528,31 @@ export class FarmScene {
         this.setGrass(i, grassSig === 'wild' ? 0.85 : grassSig === 'short' ? 0.4 : 0);
       }
 
-      const stage = t.crop
-        ? t.crop.growth >= 1
-          ? 3
-          : Math.min(2, Math.floor(t.crop.growth * 3))
-        : -1;
-      const cropSig = t.crop ? `${t.crop.id}${stage}` : '';
+      const withered = !!t.crop?.withered;
+      const stage =
+        t.crop && !withered
+          ? t.crop.growth >= 1
+            ? 3
+            : Math.min(2, Math.floor(t.crop.growth * 3))
+          : -1;
+      const cropSig = t.crop ? (withered ? 'dead' : `${t.crop.id}${stage}`) : '';
       if (cropSig !== v.cropSig) {
         v.cropSig = cropSig;
         if (v.crop) v.root.remove(v.crop);
-        v.crop = t.crop ? createCrop(t.crop.id, stage, i) : null;
+        v.crop = t.crop ? (withered ? createWithered(i) : createCrop(t.crop.id, stage, i)) : null;
         if (v.crop) {
           v.crop.userData.pop = 0.6;
           v.root.add(v.crop);
         }
+      }
+      const hasBug = !!t.crop?.bug;
+      if (hasBug && !v.bug) {
+        v.bug = createBug();
+        v.bug.position.set(0.25, 0.35, 0.2);
+        v.root.add(v.bug);
+      } else if (!hasBug && v.bug) {
+        v.root.remove(v.bug);
+        v.bug = null;
       }
       const ready = stage === 3;
       if (ready && !v.sparkle) {
@@ -541,17 +577,25 @@ export class FarmScene {
         }
       }
       const b = t.building ? s.buildings.find((q) => q.uid === t.building) : null;
-      const out = b ? BUILDINGS[b.type].recipe?.output : null;
-      const bubbleSig = b && out && b.stored > 0 ? `${out}${b.stored}` : '';
+      const count = b ? storedCount(b) : 0;
+      const out = b && count > 0 ? (Object.keys(b.out)[0] as ItemId) : null;
+      const bubbleSig = b && out ? `${out}${count}` : '';
       if (bubbleSig !== v.bubbleSig) {
         v.bubbleSig = bubbleSig;
         if (v.bubble) v.root.remove(v.bubble);
         v.bubble = null;
-        if (b && out && b.stored > 0) {
-          v.bubble = new THREE.Sprite(this.bubbleMaterial(out, b.stored));
+        if (b && out) {
+          v.bubble = new THREE.Sprite(this.bubbleMaterial(out, count));
           v.bubble.renderOrder = 10;
           v.bubble.scale.set(1.15, 1.3, 1);
-          v.bubble.userData.height = b.type === 'windmill' ? 3.9 : b.type === 'bakery' ? 2.9 : 2.1;
+          v.bubble.userData.height =
+            b.type === 'windmill'
+              ? 3.9
+              : b.type === 'sugarmill'
+                ? 3.2
+                : ['bakery', 'barn', 'dairy', 'juicer', 'jam', 'oilpress', 'loom'].includes(b.type)
+                  ? 2.9
+                  : 2.1;
           v.root.add(v.bubble);
         }
       }
@@ -565,7 +609,62 @@ export class FarmScene {
       this.rebuildFences(s);
       this.rebuildSaleSigns(s);
     }
+    this.syncCrows(s);
     this.updateDayNight(s);
+  }
+
+  // ---------------- 까마귀 ----------------
+  private crowViews = new Map<
+    string,
+    { group: THREE.Group; wings: THREE.Mesh[]; t: number; leaving: number }
+  >();
+
+  private syncCrows(s: GameState): void {
+    const live = new Set(s.crows.map((c) => `${c.x},${c.z}`));
+    for (const c of s.crows) {
+      const key = `${c.x},${c.z}`;
+      if (!this.crowViews.has(key)) {
+        const cv = createCrow();
+        const p = tileCenter(c.x, c.z);
+        cv.group.position.set(p.x + 0.2, 6, p.z + 0.1);
+        cv.group.rotation.y = Math.random() * 6;
+        this.scene.add(cv.group);
+        this.crowViews.set(key, { ...cv, t: 0, leaving: 0 });
+      }
+    }
+    for (const [key, v] of this.crowViews) {
+      if (!live.has(key) && !v.leaving) v.leaving = 0.001;
+    }
+  }
+
+  private animateCrows(dt: number): void {
+    for (const [key, v] of this.crowViews) {
+      v.t += dt;
+      const [x, z] = key.split(',').map(Number);
+      const p = tileCenter(x, z);
+      if (v.leaving) {
+        v.leaving += dt;
+        v.group.position.y += dt * 6;
+        v.group.position.x += dt * 4;
+        const f = Math.sin(v.t * 30) * 0.9;
+        v.wings[0].rotation.z = f;
+        v.wings[1].rotation.z = -f;
+        if (v.leaving > 1.5) {
+          this.scene.remove(v.group);
+          this.crowViews.delete(key);
+        }
+        continue;
+      }
+      // 내려앉기 → 쪼기
+      const landY = 0.15;
+      v.group.position.y += (landY - v.group.position.y) * Math.min(1, dt * 3);
+      v.group.position.x += (p.x + 0.2 - v.group.position.x) * Math.min(1, dt * 3);
+      const flying = v.group.position.y > landY + 0.2;
+      const f = flying ? Math.sin(v.t * 26) * 0.9 : 0;
+      v.wings[0].rotation.z = f;
+      v.wings[1].rotation.z = -f;
+      v.group.rotation.x = flying ? 0 : Math.max(0, Math.sin(v.t * 6)) * 0.5;
+    }
   }
 
   private rebuildFences(s: GameState): void {
@@ -621,6 +720,14 @@ export class FarmScene {
     const day = THREE.MathUtils.smoothstep(elev, -0.12, 0.3);
     const dusk = Math.max(0, 1 - Math.abs(elev) / 0.32) * (elev > -0.28 ? 1 : 0);
     this.dayFactor = day;
+    this.weather = s.weather;
+    const se = season(s);
+    const cloudTarget = { sunny: 0, heat: 0, cloudy: 0.45, rain: 0.75, storm: 0.92, snow: 0.6 }[
+      s.weather
+    ];
+    this.cloud += (cloudTarget - this.cloud) * 0.02;
+    const c = this.cloud;
+    this.lerpSeason(se, s.weather);
 
     const target = this.controls.target;
     const sunDir = new THREE.Vector3(Math.cos(ang) * 0.85, elev, 0.42).normalize();
@@ -630,18 +737,22 @@ export class FarmScene {
     if (elev < -0.05) lightDir.set(-sunDir.x, Math.max(0.4, -sunDir.y), 0.5).normalize();
     this.sun.position.copy(target).addScaledVector(lightDir.normalize(), 60);
     this.sun.target.position.copy(target);
-    this.sun.intensity = 0.35 + day * 2.0;
+    this.sun.intensity = (0.35 + day * 2.0) * (1 - c * 0.65) + this.flash * 3;
     this.sun.color
       .setHex(day > 0.05 ? 0xfff1d6 : 0x9fb6ff)
       .lerp(new THREE.Color(0xff9a52), dusk * 0.75);
-    this.hemi.intensity = 0.4 + day * 0.55;
+    this.hemi.intensity = (0.4 + day * 0.55) * (1 - c * 0.2) + this.flash * 2;
     this.scene.environmentIntensity = 0.02 + day * 0.13;
     this.hemi.color.setHex(0x6f86d8).lerp(new THREE.Color(0xdff2ff), day);
 
-    const top = new THREE.Color(0x0e1838).lerp(new THREE.Color(0x4f9fe0), day);
+    const gray = new THREE.Color(0x7d8794).multiplyScalar(0.35 + day * 0.65);
+    const top = new THREE.Color(0x0e1838).lerp(new THREE.Color(0x4f9fe0), day).lerp(gray, c * 0.85);
     const horizon = new THREE.Color(0x24345e)
       .lerp(new THREE.Color(0xd2effc), day)
-      .lerp(new THREE.Color(0xffa766), dusk * 0.8);
+      .lerp(new THREE.Color(0xffa766), dusk * 0.8 * (1 - c))
+      .lerp(gray.clone().multiplyScalar(1.25), c * 0.8)
+      .lerp(new THREE.Color(0xfff0c8), s.weather === 'heat' ? 0.25 * day : 0);
+    if (this.flash > 0) top.lerp(new THREE.Color(0xdfe8ff), this.flash * 0.6);
     const u = this.sky.uniforms;
     u.uTop.value.copy(top);
     u.uHorizon.value.copy(horizon);
@@ -652,7 +763,9 @@ export class FarmScene {
     const w = this.water.uniforms;
     w.uSunDir.value.copy(lightDir);
     w.uSunColor.value.copy(this.sun.color);
-    w.uDay.value = 0.25 + day * 0.75;
+    w.uDay.value = (0.25 + day * 0.75) * (1 - c * 0.35);
+    (this.scene.fog as THREE.Fog).near = 90 - c * 50;
+    (this.scene.fog as THREE.Fog).far = 260 - c * 120;
 
     const night = isNight(s);
     for (const l of this.lamps) {
@@ -667,7 +780,133 @@ export class FarmScene {
       if ((o as THREE.Sprite).isSprite) (o as THREE.Sprite).material.color.setScalar(dim);
     });
     this.sparkleMat.opacity = 0.35 + day * 0.65;
-    this.post.setMood(day, dusk);
+    this.post.setMood(day, dusk + (s.weather === 'heat' ? 0.5 : 0));
+  }
+
+  // ---------------- 계절 · 날씨 ----------------
+  private weather: Weather = 'sunny';
+  private cloud = 0;
+  private flash = 0;
+  private flashTimer = 5;
+  private rain: THREE.LineSegments | null = null;
+  private snow: THREE.Points | null = null;
+
+  private lerpSeason(se: Season, w: Weather): void {
+    const T: Record<Season, { f: number[]; g: number[]; snow: number }> = {
+      spring: { f: [1, 1, 1], g: [1, 1, 1], snow: 0 },
+      summer: { f: [0.86, 1, 0.78], g: [0.94, 1.02, 0.86], snow: 0 },
+      fall: { f: [1.6, 0.8, 0.36], g: [1.12, 0.95, 0.7], snow: 0 },
+      winter: { f: [0.95, 1, 1.05], g: [1, 1, 1.03], snow: w === 'snow' ? 0.92 : 0.7 },
+    };
+    const tg = T[se];
+    const k = 0.02;
+    const lerpC = (c: THREE.Color, v: number[]) =>
+      c.setRGB(c.r + (v[0] - c.r) * k, c.g + (v[1] - c.g) * k, c.b + (v[2] - c.b) * k);
+    lerpC(FOLIAGE.uTint.value, tg.f);
+    lerpC(GROUND.uTint.value, tg.g);
+    FOLIAGE.uSnow.value += (tg.snow * 0.85 - FOLIAGE.uSnow.value) * k;
+    GROUND.uSnow.value += (tg.snow - GROUND.uSnow.value) * k;
+  }
+
+  private ensurePrecip(): void {
+    if (this.rain) return;
+    const N = 1800;
+    const rp = new Float32Array(N * 6);
+    for (let i = 0; i < N; i++) {
+      const x = (Math.random() - 0.5) * 70;
+      const y = Math.random() * 22;
+      const z = (Math.random() - 0.5) * 70;
+      rp.set([x, y, z, x + 0.12, y - 0.7, z], i * 6);
+    }
+    const rg = new THREE.BufferGeometry();
+    rg.setAttribute('position', new THREE.BufferAttribute(rp, 3));
+    this.rain = new THREE.LineSegments(
+      rg,
+      new THREE.LineBasicMaterial({
+        color: 0xbfd6ea,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+      }),
+    );
+    this.rain.frustumCulled = false;
+    const S = 1600;
+    const sp = new Float32Array(S * 3);
+    for (let i = 0; i < S; i++)
+      sp.set([(Math.random() - 0.5) * 70, Math.random() * 22, (Math.random() - 0.5) * 70], i * 3);
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+    const c = document.createElement('canvas');
+    c.width = c.height = 32;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      const g = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+      g.addColorStop(0, 'rgba(255,255,255,1)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 32, 32);
+    }
+    this.snow = new THREE.Points(
+      sg,
+      new THREE.PointsMaterial({
+        size: 0.32,
+        map: new THREE.CanvasTexture(c),
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.9,
+      }),
+    );
+    this.snow.frustumCulled = false;
+    this.scene.add(this.rain, this.snow);
+  }
+
+  private animateWeather(dt: number): void {
+    this.ensurePrecip();
+    const raining = this.weather === 'rain' || this.weather === 'storm';
+    const snowing = this.weather === 'snow';
+    const tgt = this.controls.target;
+    if (this.rain) {
+      this.rain.visible = raining;
+      if (raining) {
+        this.rain.position.set(tgt.x, 0, tgt.z);
+        const p = this.rain.geometry.attributes.position as THREE.BufferAttribute;
+        const fall = dt * (this.weather === 'storm' ? 34 : 26);
+        for (let i = 0; i < p.count; i += 2) {
+          let y = p.getY(i) - fall;
+          if (y < 0) y += 22;
+          p.setY(i, y);
+          p.setY(i + 1, y - 0.7);
+          p.setX(i + 1, p.getX(i) + 0.12);
+        }
+        p.needsUpdate = true;
+      }
+    }
+    if (this.snow) {
+      this.snow.visible = snowing;
+      if (snowing) {
+        this.snow.position.set(tgt.x, 0, tgt.z);
+        const p = this.snow.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < p.count; i++) {
+          let y = p.getY(i) - dt * 1.6;
+          if (y < 0) y += 22;
+          p.setY(i, y);
+          p.setX(i, p.getX(i) + Math.sin(this.elapsed + i) * dt * 0.4);
+        }
+        p.needsUpdate = true;
+      }
+    }
+    // 번개
+    this.flash = Math.max(0, this.flash - dt * 3);
+    if (this.weather === 'storm') {
+      this.flashTimer -= dt;
+      if (this.flashTimer <= 0) {
+        this.flash = 1;
+        this.flashTimer = 4 + Math.random() * 9;
+      }
+    }
+    wind.uStrength.value +=
+      ((this.weather === 'storm' ? 2.6 : raining ? 1.5 : 1) - wind.uStrength.value) *
+      Math.min(1, dt);
   }
 
   // ---------------- 커서 ----------------
@@ -755,8 +994,12 @@ export class FarmScene {
   effectWater(x: number, z: number): void {
     this.fx.splash(tileCenter(x, z));
   }
-  effectHarvest(x: number, z: number, item: ItemId): void {
-    this.fx.harvest(tileCenter(x, z), ITEM_COLOR[item]);
+  effectHarvest(x: number, z: number, item: ItemId, golden = false): void {
+    this.fx.harvest(tileCenter(x, z), golden ? 0xffcf3d : (ITEM_COLOR[item] ?? 0xffd34d));
+    if (golden) this.fx.harvest(tileCenter(x, z), 0xfff2a0);
+  }
+  effectShoo(x: number, z: number): void {
+    this.fx.dust(tileCenter(x, z).add(new THREE.Vector3(0, 0.3, 0)), 0x2a2a30, 8);
   }
   effectBuild(x: number, z: number): void {
     this.fx.dust(tileCenter(x, z), 0xd9c7a8, 14);
@@ -832,7 +1075,17 @@ export class FarmScene {
     });
     const pulse = 0.75 + Math.sin(this.elapsed * 6) * 0.25;
     (this.hoverRing.material as THREE.MeshBasicMaterial).opacity = pulse;
-    this.life.update(this.elapsed, dt, this.dayFactor);
+    this.life.update(
+      this.elapsed,
+      dt,
+      this.weather === 'rain' || this.weather === 'storm' || this.weather === 'snow'
+        ? 0
+        : this.dayFactor,
+    );
+    this.animateWeather(dt);
+    this.animateCrows(dt);
+    for (const v of this.tiles)
+      if (v.bug) v.bug.rotation.y = Math.sin(this.elapsed * 3 + v.root.position.x) * 0.6;
     this.fx.update(dt);
     this.post.render();
   }

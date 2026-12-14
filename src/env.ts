@@ -78,8 +78,8 @@ export const POND = { x: HALF + 7, z: 7, rx: 4.2 * 1.25, rz: 4.2 };
 
 // ---------- 지형 메시 ----------
 export function createTerrain(): THREE.Mesh {
-  const size = 120;
-  const seg = 200;
+  const size = 160;
+  const seg = 240;
   const geo = new THREE.PlaneGeometry(size, size, seg, seg);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
@@ -119,7 +119,7 @@ export function createTerrain(): THREE.Mesh {
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   const m = new THREE.Mesh(
     geo,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }),
+    seasonal(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 })),
   );
   m.receiveShadow = true;
   m.name = 'terrain';
@@ -130,7 +130,7 @@ export function createTerrain(): THREE.Mesh {
 export function createWater(): { mesh: THREE.Mesh; uniforms: Record<string, THREE.IUniform> } {
   // 물가 거품을 위해 지형 높이를 텍스처로 굽는다
   const N = 256;
-  const span = 120;
+  const span = 160;
   const data = new Uint8Array(N * N * 4);
   for (let j = 0; j < N; j++) {
     for (let i = 0; i < N; i++) {
@@ -278,6 +278,50 @@ export function createSky(): { mesh: THREE.Mesh; uniforms: Record<string, THREE.
 // ---------- 바람 셰이더 (풀·작물·나뭇잎 공용) ----------
 export const wind = { uTime: { value: 0 }, uStrength: { value: 1 } };
 
+// ---------- 계절 색 (단풍·눈) ----------
+export const FOLIAGE = { uTint: { value: new THREE.Color(1, 1, 1) }, uSnow: { value: 0 } };
+export const GROUND = { uTint: { value: new THREE.Color(1, 1, 1) }, uSnow: { value: 0 } };
+
+function seasonalChunk(
+  sh: { uniforms: Record<string, THREE.IUniform>; fragmentShader: string; vertexShader: string },
+  u: typeof FOLIAGE,
+): void {
+  sh.uniforms.uTint = u.uTint;
+  sh.uniforms.uSnow = u.uSnow;
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying float vUpN;')
+    .replace(
+      '#include <beginnormal_vertex>',
+      '#include <beginnormal_vertex>\nvUpN = normalize(mat3(modelMatrix) * objectNormal).y;',
+    );
+  sh.fragmentShader = sh.fragmentShader
+    .replace(
+      '#include <common>',
+      '#include <common>\nuniform vec3 uTint; uniform float uSnow; varying float vUpN;',
+    )
+    .replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      diffuseColor.rgb *= uTint;
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.95, 1.0), uSnow * smoothstep(0.15, 0.6, vUpN));`,
+    );
+}
+
+/** 땅·풀 재질에 계절 색을 입힌다. */
+export function seasonal(
+  m: THREE.MeshStandardMaterial,
+  u: typeof FOLIAGE = GROUND,
+): THREE.MeshStandardMaterial {
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = (sh, r) => {
+    prev?.call(m, sh, r);
+    seasonalChunk(sh, u);
+  };
+  const key = m.customProgramCacheKey?.() ?? '';
+  m.customProgramCacheKey = () => `${key}seasonal${u === FOLIAGE ? 'f' : 'g'}`;
+  return m;
+}
+
 /**
  * MeshStandardMaterial을 바람에 흔들리게 만든다.
  * world=false: 메시 로컬 높이 기준(나무·풀). world=true: 월드 높이 기준(작물 — 줄기와 이삭이 같이 흔들림).
@@ -306,6 +350,7 @@ export function windy(
         transformed.x += (sin(wph) + sin(wph*2.3)*0.35) * wk;
         transformed.z += cos(wph*0.8) * wk * 0.6;`,
       );
+    if (!world) seasonalChunk(sh, FOLIAGE);
   };
   m.customProgramCacheKey = () => `windy${amount}${world}`;
   return m;

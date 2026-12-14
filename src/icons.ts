@@ -75,7 +75,7 @@ export function renderIcons(): IconSet {
   const item = {} as Record<ItemId, string>;
   for (const id of ITEM_ORDER) item[id] = shoot(`item:${id}`, createItemModel(id));
   const tool = {} as Record<ToolKind, string>;
-  for (const id of ['hand', 'till', 'plant', 'water', 'build', 'remove'] as ToolKind[])
+  for (const id of ['hand', 'till', 'plant', 'water', 'fert', 'build', 'remove'] as ToolKind[])
     tool[id] = shoot(`tool:${id}`, createToolModel(id));
   const building = {} as Record<BuildingId, string>;
   for (const id of BUILDING_ORDER)

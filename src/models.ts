@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { TILE, type BuildingId, type CropId, type ItemId } from './data.ts';
 import { windy } from './env.ts';
+import { createBuildingExtra, createCropExtra, createItemExtra } from './extras.ts';
 
 export { TILE };
 
@@ -47,13 +48,13 @@ export function mesh(
   return o;
 }
 
-function rnd(seed: number, i: number): number {
+export function rnd(seed: number, i: number): number {
   const v = Math.sin(seed * 12.9898 + i * 78.233) * 43758.5453;
   return v - Math.floor(v);
 }
 
 // ---------- 공유 지오메트리 ----------
-const G = {
+export const G = {
   frond: (() => {
     // 납작한 깃털 잎
     const g = new THREE.ConeGeometry(0.075, 0.5, 4, 3);
@@ -108,7 +109,7 @@ const G = {
   })(),
 };
 
-const SPOTS4: [number, number][] = [
+export const SPOTS4: [number, number][] = [
   [-0.45, -0.45],
   [0.45, -0.45],
   [-0.45, 0.45],
@@ -118,6 +119,8 @@ const SPOTS4: [number, number][] = [
 // ---------- 작물 ----------
 /** stage: 0 새싹 · 1 자람 · 2 거의 다 · 3 수확 가능. */
 export function createCrop(id: CropId, stage: number, seed: number): THREE.Group {
+  const extra = createCropExtra(id, stage, seed);
+  if (extra) return extra;
   const g = new THREE.Group();
   const s = [0.38, 0.68, 0.9, 1][stage];
   const green = leafMat(0x5fb041, 0.12, true);
@@ -270,8 +273,21 @@ const ridgeGeo = (() => {
 })();
 
 /** 갈아 둔 밭 (이랑 3줄). */
-export function createSoilBed(wet: boolean): THREE.Group {
+export function createSoilBed(wet: boolean, fert = false): THREE.Group {
   const g = new THREE.Group();
+  if (fert) {
+    // 비료 알갱이
+    for (let i = 0; i < 14; i++) {
+      const gr = mesh(
+        new THREE.OctahedronGeometry(0.045, 0),
+        mat(i % 2 ? 0xdfe8a8 : 0x8fbf5a),
+        (rnd(i, 1) - 0.5) * 1.6,
+        0.1,
+        (rnd(i, 2) - 0.5) * 1.6,
+      );
+      g.add(gr);
+    }
+  }
   const base = mesh(bedGeo, mat(wet ? 0x5d3a22 : 0x8a5a33, { flatShading: false }));
   g.add(base);
   for (const z of [-0.6, 0, 0.6]) {
@@ -297,12 +313,12 @@ export function createSoilBed(wet: boolean): THREE.Group {
 }
 
 // ---------- 건물 ----------
-function at<T extends THREE.Object3D>(o: T, x: number, y: number, z: number): T {
+export function at<T extends THREE.Object3D>(o: T, x: number, y: number, z: number): T {
   o.position.set(x, y, z);
   return o;
 }
 
-function gable(w: number, d: number, h: number, color: number, over = 0.16): THREE.Mesh {
+export function gable(w: number, d: number, h: number, color: number, over = 0.16): THREE.Mesh {
   const shape = new THREE.Shape();
   shape.moveTo(-w / 2 - over, 0);
   shape.lineTo(w / 2 + over, 0);
@@ -314,7 +330,7 @@ function gable(w: number, d: number, h: number, color: number, over = 0.16): THR
 }
 
 /** 지붕: 두 장의 기울어진 판 (기와 느낌). */
-function roofPanels(w: number, d: number, h: number, color: number): THREE.Group {
+export function roofPanels(w: number, d: number, h: number, color: number): THREE.Group {
   const g = new THREE.Group();
   const slope = Math.hypot(w / 2 + 0.18, h);
   const ang = Math.atan2(h, w / 2 + 0.18);
@@ -350,7 +366,7 @@ export interface BuildingModel {
   animate(t: number, dt: number, working: boolean, night: boolean): void;
 }
 
-const glassMat = () =>
+export const glassMat = () =>
   new THREE.MeshStandardMaterial({
     color: 0x4f7088,
     emissive: 0xffb85c,
@@ -359,6 +375,8 @@ const glassMat = () =>
   });
 
 export function createBuilding(type: BuildingId): BuildingModel {
+  const extra = createBuildingExtra(type);
+  if (extra) return extra;
   const g = new THREE.Group();
   let animate: BuildingModel['animate'];
 
@@ -866,6 +884,8 @@ export function createHay(): THREE.Mesh {
 
 // ---------- 아이콘용 물건 ----------
 export function createItemModel(id: ItemId): THREE.Group {
+  const extra = createItemExtra(id);
+  if (extra) return extra;
   const g = new THREE.Group();
   if (id === 'carrot') {
     const r = mesh(G.carrotRoot, mat(0xf07f1e, { roughness: 0.6 }));
@@ -979,7 +999,7 @@ export function createItemModel(id: ItemId): THREE.Group {
   return g;
 }
 
-export type ToolKind = 'hand' | 'till' | 'plant' | 'water' | 'build' | 'remove';
+export type ToolKind = 'hand' | 'till' | 'plant' | 'water' | 'fert' | 'build' | 'remove';
 
 export function createToolModel(id: ToolKind): THREE.Group {
   const g = new THREE.Group();
@@ -1054,6 +1074,30 @@ export function createToolModel(id: ToolKind): THREE.Group {
     );
     g.add(h);
     g.rotation.y = 0.5;
+  } else if (id === 'fert') {
+    const pts = [
+      [0, -0.4],
+      [0.36, -0.38],
+      [0.4, -0.1],
+      [0.36, 0.24],
+      [0.2, 0.38],
+      [0, 0.42],
+    ].map(([x, y]) => new THREE.Vector2(x, y));
+    g.add(mesh(new THREE.LatheGeometry(pts, 14), mat(0x8fbf5a, { flatShading: false })));
+    const leaf = mesh(new THREE.CircleGeometry(0.14, 3), mat(0x3f8a2e), 0, 0, 0.4);
+    leaf.scale.set(0.8, 1.4, 1);
+    g.add(leaf);
+    for (let i = 0; i < 5; i++)
+      g.add(
+        mesh(
+          new THREE.SphereGeometry(0.05, 5, 4),
+          mat(0x5a3b22),
+          -0.12 + i * 0.06,
+          0.44 + (i % 2) * 0.04,
+          0,
+        ),
+      );
+    g.rotation.y = -0.3;
   } else if (id === 'build') {
     const h = mesh(new THREE.CylinderGeometry(0.045, 0.05, 1.0, 8), wood);
     g.add(h);
