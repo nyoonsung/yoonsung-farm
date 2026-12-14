@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { TILE, type BuildingId, type CropId, type ItemId } from './data.ts';
 import { windy } from './env.ts';
 import { createBuildingExtra, createCropExtra, createItemExtra } from './extras.ts';
+import { dyn } from './batch.ts';
 
 export { TILE };
 
@@ -366,13 +367,32 @@ export interface BuildingModel {
   animate(t: number, dt: number, working: boolean, night: boolean): void;
 }
 
-export const glassMat = () =>
-  new THREE.MeshStandardMaterial({
-    color: 0x4f7088,
-    emissive: 0xffb85c,
-    emissiveIntensity: 0,
-    roughness: 0.3,
-  });
+/** 모든 창문이 함께 쓰는 유리 재질. 밤에 장면이 한꺼번에 불을 켠다. */
+export const GLASS = new THREE.MeshStandardMaterial({
+  color: 0x4f7088,
+  emissive: 0xffb85c,
+  emissiveIntensity: 0,
+  roughness: 0.3,
+});
+export const glassMat = () => GLASS;
+/** 모든 가로등 전구가 함께 쓰는 재질 (점광원 대신 발광 + 블룸). */
+export const BULB = new THREE.MeshStandardMaterial({
+  color: 0xfff1c4,
+  emissive: 0xffbe5c,
+  emissiveIntensity: 0,
+});
+
+/** 작은 반복 물체(물방울 등)를 InstancedMesh 하나로 그린다. */
+export function particleSet(
+  geo: THREE.BufferGeometry,
+  m: THREE.Material,
+  n: number,
+): THREE.InstancedMesh {
+  const im = new THREE.InstancedMesh(geo, m, n);
+  im.frustumCulled = false;
+  im.castShadow = false;
+  return dyn(im);
+}
 
 export function createBuilding(type: BuildingId): BuildingModel {
   const extra = createBuildingExtra(type);
@@ -429,7 +449,7 @@ export function createBuilding(type: BuildingId): BuildingModel {
       tail.rotation.x = -0.9;
       c.add(tail);
       chickens.push(c);
-      g.add(c);
+      g.add(dyn(c));
     }
     animate = (t) => {
       chickens.forEach((c, i) => {
@@ -472,7 +492,7 @@ export function createBuilding(type: BuildingId): BuildingModel {
       pv.add(arm);
       head.add(pv);
     }
-    g.add(head);
+    g.add(dyn(head));
     const wet = new THREE.Mesh(
       new THREE.CircleGeometry(1.0, 20).rotateX(-Math.PI / 2),
       new THREE.MeshStandardMaterial({
@@ -492,22 +512,21 @@ export function createBuilding(type: BuildingId): BuildingModel {
       roughness: 0.05,
       emissive: 0x335566,
     });
-    const drops = Array.from({ length: 36 }, (_, i) => {
-      const d = new THREE.Mesh(dropGeo, dropMat);
-      d.userData.phase = (i * 0.618) % 1;
-      d.userData.arm = i % 3;
-      g.add(d);
-      return d;
-    });
+    const drops = particleSet(dropGeo, dropMat, 36);
+    g.add(drops);
+    const tmp = new THREE.Object3D();
     animate = (t, dt) => {
       head.rotation.y += dt * 2.6;
-      for (const d of drops) {
-        const p = (t * 0.8 + d.userData.phase) % 1;
-        const a = head.rotation.y + (d.userData.arm / 3) * Math.PI * 2 - p * 0.6;
+      for (let i = 0; i < 36; i++) {
+        const p = (t * 0.8 + ((i * 0.618) % 1)) % 1;
+        const a = head.rotation.y + ((i % 3) / 3) * Math.PI * 2 - p * 0.6;
         const r = 0.2 + p * 2.4;
-        d.position.set(Math.cos(a) * r, 0.8 + p * 1.1 - p * p * 1.85, -Math.sin(a) * r);
-        d.scale.setScalar(1 - p * 0.5);
+        tmp.position.set(Math.cos(a) * r, 0.8 + p * 1.1 - p * p * 1.85, -Math.sin(a) * r);
+        tmp.scale.setScalar(1 - p * 0.5);
+        tmp.updateMatrix();
+        drops.setMatrixAt(i, tmp.matrix);
       }
+      drops.instanceMatrix.needsUpdate = true;
     };
   } else if (type === 'windmill') {
     const stone = mat(0x9d9a91);
@@ -556,12 +575,13 @@ export function createBuilding(type: BuildingId): BuildingModel {
         );
       hub.add(blade);
     }
-    g.add(hub);
+    g.add(dyn(hub));
     let speed = 0.4;
     animate = (_t, dt, working, night) => {
       speed += ((working ? 3.2 : 0.45) - speed) * Math.min(1, dt * 1.5);
       hub.rotation.z -= speed * dt;
-      (win.material as THREE.MeshStandardMaterial).emissiveIntensity = night ? 1.8 : 0;
+      void win;
+      void night;
     };
   } else {
     // 빵집
@@ -625,7 +645,7 @@ export function createBuilding(type: BuildingId): BuildingModel {
     const puffs = Array.from({ length: 6 }, (_, i) => {
       const p = new THREE.Mesh(new THREE.IcosahedronGeometry(0.13, 0), smokeMat.clone());
       p.userData.phase = i / 6;
-      g.add(p);
+      g.add(dyn(p));
       return p;
     });
     animate = (t, _dt, working, night) => {
@@ -640,7 +660,8 @@ export function createBuilding(type: BuildingId): BuildingModel {
         p.scale.setScalar(0.6 + k * 1.8);
         (p.material as THREE.MeshStandardMaterial).opacity = 0.55 * (1 - k);
       }
-      (w1.material as THREE.MeshStandardMaterial).emissiveIntensity = working || night ? 1.6 : 0;
+      void w1;
+      void night;
     };
   }
   return { group: g, animate };
@@ -814,25 +835,13 @@ export function createFence(len: number): THREE.Group {
   return g;
 }
 
-export function createLamp(): {
-  group: THREE.Group;
-  light: THREE.PointLight;
-  bulb: THREE.MeshStandardMaterial;
-} {
+export function createLamp(): { group: THREE.Group } {
   const g = new THREE.Group();
   g.add(mesh(new THREE.CylinderGeometry(0.05, 0.08, 2, 6), mat(0x3d3a36), 0, 1, 0));
   g.add(mesh(new THREE.BoxGeometry(0.3, 0.05, 0.3), mat(0x3d3a36), 0, 1.86, 0));
-  const bulb = new THREE.MeshStandardMaterial({
-    color: 0xfff1c4,
-    emissive: 0xffbe5c,
-    emissiveIntensity: 0,
-  });
-  g.add(mesh(new THREE.BoxGeometry(0.22, 0.3, 0.22), bulb, 0, 2.03, 0));
+  g.add(mesh(new THREE.BoxGeometry(0.22, 0.3, 0.22), BULB, 0, 2.03, 0));
   g.add(mesh(new THREE.ConeGeometry(0.24, 0.2, 4).rotateY(Math.PI / 4), mat(0x3d3a36), 0, 2.28, 0));
-  const light = new THREE.PointLight(0xffb85c, 0, 10, 1.5);
-  light.position.y = 2;
-  g.add(light);
-  return { group: g, light, bulb };
+  return { group: g };
 }
 
 export function createWell(): THREE.Group {

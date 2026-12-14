@@ -328,9 +328,18 @@ try {
     st.day = 4;
     st.time = 149.5;
   });
-  await page.waitForFunction(() => document.querySelector('#modal-card h2')?.textContent?.includes('여름'), null, { timeout: 30000 }).catch(() => undefined);
+  await page
+    .waitForFunction(
+      () => document.querySelector('#modal-card h2')?.textContent?.includes('여름'),
+      null,
+      { timeout: 30000 },
+    )
+    .catch(() => undefined);
   s = await S();
-  check('여름이 되면 계절 알림', (await page.isVisible('#modal')) && (await page.textContent('#modal-card h2')).includes('여름'));
+  check(
+    '여름이 되면 계절 알림',
+    (await page.isVisible('#modal')) && (await page.textContent('#modal-card h2')).includes('여름'),
+  );
   await page.screenshot({ path: 'qa-output/09-season.png' });
   await closeModalIfOpen();
   check('제철이 지난 밖의 작물(딸기)은 시듦', T(s, 12, 10).crop?.withered === true);

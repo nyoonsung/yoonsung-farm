@@ -60,8 +60,14 @@ export class Post {
   private tsV: ShaderPass;
   readonly grade: ShaderPass;
   enabled = true;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.Camera;
 
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
+    this.renderer = renderer;
+    this.scene = scene;
+    this.camera = camera;
     const size = renderer.getSize(new THREE.Vector2());
     const rt = new THREE.WebGLRenderTarget(size.x, size.y, {
       type: THREE.HalfFloatType,
@@ -95,7 +101,21 @@ export class Post {
     this.grade.uniforms.uWarm.value = dusk;
   }
 
+  /** high: 전부 · medium: 블룸 끔, MSAA 2 · low: 후처리 없이 바로 그림. */
+  setQuality(q: 'high' | 'medium' | 'low'): void {
+    this.enabled = q !== 'low';
+    this.bloom.enabled = q === 'high';
+    const samples = q === 'high' ? 4 : 2;
+    for (const rt of [this.composer.renderTarget1, this.composer.renderTarget2]) {
+      if (rt.samples !== samples) {
+        rt.samples = samples;
+        rt.dispose();
+      }
+    }
+  }
+
   render(): void {
-    this.composer.render();
+    if (this.enabled) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
   }
 }

@@ -306,6 +306,19 @@ export function coveredBy(s: GameState, x: number, z: number, type: BuildingId):
   );
 }
 
+/** 한 종류 건물의 영향 범위를 칸마다 표시한 지도 (틱마다 한 번 계산). */
+export function coverageMap(s: GameState, type: BuildingId): Uint8Array | null {
+  const list = s.buildings.filter((b) => b.type === type);
+  if (!list.length) return null;
+  const m = new Uint8Array(GRID * GRID);
+  for (const b of list) {
+    const r = effectRadius(b);
+    for (let z = Math.max(0, b.z - r); z <= Math.min(GRID - 1, b.z + r); z++)
+      for (let x = Math.max(0, b.x - r); x <= Math.min(GRID - 1, b.x + r); x++) m[z * GRID + x] = 1;
+  }
+  return m;
+}
+
 /** 이 칸에 이 작물이 지금 자랄 수 있는가 (계절 또는 온실). */
 export function canGrowHere(s: GameState, x: number, z: number, id: CropId): boolean {
   return CROPS[id].seasons.includes(season(s)) || coveredBy(s, x, z, 'greenhouse');
@@ -488,6 +501,53 @@ export function harvest(s: GameState, x: number, z: number): Result {
   events.unshift({ type: 'harvest', x, z, item: def.id, qty, stars, golden });
   addXp(s, def.xp * (1 + (stars - 1) * 0.5) + (golden ? 20 : 0), events);
   return ok(events);
+}
+
+/** 수확 가능한 작물 수 + 거둘 것이 있는 건물 수. */
+export function readyCount(s: GameState): number {
+  let n = 0;
+  for (const t of s.tiles) if (t.crop && !t.crop.withered && !t.crop.bug && t.crop.growth >= 1) n++;
+  for (const b of s.buildings) if (storedCount(b) > 0) n++;
+  return n;
+}
+
+export interface HarvestAllResult {
+  events: GameEvent[];
+  crops: number;
+  buildings: number;
+  replanted: number;
+  full: boolean;
+}
+
+/** 다 자란 작물을 모두 수확하고 건물 생산품을 모두 거둔다. replant면 같은 작물을 다시 심는다. */
+export function harvestAll(s: GameState, replant = false): HarvestAllResult {
+  const out: HarvestAllResult = { events: [], crops: 0, buildings: 0, replanted: 0, full: false };
+  for (let i = 0; i < s.tiles.length; i++) {
+    const t = s.tiles[i];
+    if (!t.crop || t.crop.withered || t.crop.bug || t.crop.growth < 1) continue;
+    const x = i % GRID;
+    const z = Math.floor(i / GRID);
+    const id = t.crop.id;
+    const r = harvest(s, x, z);
+    if (!r.ok) {
+      out.full = true;
+      break;
+    }
+    out.crops++;
+    out.events.push(...r.events);
+    if (replant && !t.crop && plant(s, x, z, id).ok) out.replanted++;
+  }
+  for (const b of s.buildings) {
+    if (storedCount(b) <= 0) continue;
+    const r = collect(s, b.x, b.z);
+    if (!r.ok) {
+      out.full = true;
+      break;
+    }
+    out.buildings++;
+    out.events.push(...r.events);
+  }
+  return out;
 }
 
 export function removeBug(s: GameState, x: number, z: number): Result {
@@ -943,6 +1003,9 @@ export function tick(s: GameState, dt: number): GameEvent[] {
   }
 
   const bugChance = s.level >= 4 ? dt * 0.0012 : 0;
+  const gh = coverageMap(s, 'greenhouse');
+  const bee = coverageMap(s, 'beehive');
+  const scare = coverageMap(s, 'scarecrow');
   for (let i = 0; i < s.tiles.length; i++) {
     const t = s.tiles[i];
     const c = t.crop;
@@ -950,7 +1013,7 @@ export function tick(s: GameState, dt: number): GameEvent[] {
     if (rainy) c.watered = true;
     const x = i % GRID;
     const z = Math.floor(i / GRID);
-    const inGh = coveredBy(s, x, z, 'greenhouse');
+    const inGh = !!gh?.[i];
     if (!inGh && !c.bug && rand(s) < bugChance) {
       c.bug = true;
       events.push({ type: 'bug', x, z });
@@ -964,7 +1027,7 @@ export function tick(s: GameState, dt: number): GameEvent[] {
       if (w === 'snow' && !def.seasons.includes('winter')) k = 0;
     } else k *= 1.1;
     if (t.fert) k *= 1.25;
-    if (coveredBy(s, x, z, 'beehive')) k *= 1.15;
+    if (bee?.[i]) k *= 1.15;
     c.growth = Math.min(1, c.growth + (dt / def.growTime) * k);
   }
 
@@ -1003,8 +1066,8 @@ export function tick(s: GameState, dt: number): GameEvent[] {
           t.crop &&
           !t.crop.withered &&
           t.crop.growth >= 0.3 &&
-          !coveredBy(s, x, z, 'scarecrow') &&
-          !coveredBy(s, x, z, 'greenhouse') &&
+          !scare?.[i] &&
+          !gh?.[i] &&
           !crowAt(s, x, z)
         )
           targets.push(i);

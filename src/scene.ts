@@ -1,8 +1,10 @@
 // Three.js 장면: 섬 · 농장 타일 · 작물 · 건물 · 장식 · 낮밤 · 카메라 · 후처리.
+// 성능: 타일·작물·울타리·장식·건물의 정적 부분은 InstancePool로 묶어 그린다 (같은 모양 = 드로우콜 1번).
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { bake, BatchPool, cachedParts, InstancePool, splitDynamic, type Part } from './batch.ts';
 import {
   DAY_LENGTH,
   GRID,
@@ -26,10 +28,12 @@ import {
   wind,
 } from './env.ts';
 import { createBug, createCrow, createWithered } from './extras.ts';
-import { canBuyPlot, isNight, season, storedCount, type GameState } from './game.ts';
+import { canBuyPlot, isNight, season, storedCount, type Building, type GameState } from './game.ts';
 import { bubbleTexture, sparkleTexture, type IconSet } from './icons.ts';
 import { Fx, Life } from './life.ts';
 import {
+  BULB,
+  GLASS,
   createBuilding,
   createBush,
   createCrop,
@@ -47,23 +51,28 @@ import {
 } from './models.ts';
 import { Post } from './post.ts';
 
+export type Quality = 'high' | 'medium' | 'low';
+
 interface TileView {
   root: THREE.Group;
-  base: THREE.Object3D | null;
-  baseSig: string;
-  crop: THREE.Group | null;
-  cropSig: string;
+  baseKey: string;
+  cropKey: string;
+  pop: number;
   building: BuildingModel | null;
+  buildingDyn: THREE.Group | null;
   buildingUid: number | null;
+  buildingType: BuildingId | null;
   bubble: THREE.Sprite | null;
   bubbleSig: string;
-  sparkle: THREE.Sprite | null;
   grassSig: string;
   bug: THREE.Group | null;
+  halo: THREE.Sprite | null;
+  ready: boolean;
 }
 
 const HALF = (GRID * TILE) / 2;
 const BLADES = 14;
+const CROP_VARIANTS = 3;
 
 export function tileCenter(x: number, z: number): THREE.Vector3 {
   return new THREE.Vector3((x - GRID / 2 + 0.5) * TILE, 0, (z - GRID / 2 + 0.5) * TILE);
@@ -80,10 +89,36 @@ const ITEM_COLOR: Partial<Record<ItemId, number>> = {
   wheat: 0xf2cd66,
   strawberry: 0xe22b36,
   pumpkin: 0xf28a1d,
+  tomato: 0xe2382c,
+  corn: 0xf2c94c,
+  blueberry: 0x3d4fb5,
+  grape: 0x6b2a7a,
   egg: 0xf6ead8,
-  flour: 0xf1e6cc,
   bread: 0xc9853b,
 };
+
+const BUBBLE_HEIGHT: Partial<Record<BuildingId, number>> = {
+  windmill: 3.9,
+  sugarmill: 3.2,
+  bakery: 2.9,
+  barn: 2.9,
+  dairy: 2.9,
+  juicer: 2.9,
+  jam: 2.9,
+  oilpress: 2.9,
+  loom: 2.9,
+};
+
+const tmpM = new THREE.Matrix4();
+const tmpQ = new THREE.Quaternion();
+const tmpV = new THREE.Vector3();
+const tmpS = new THREE.Vector3();
+const UP = new THREE.Vector3(0, 1, 0);
+
+function composeAt(p: THREE.Vector3, rotY = 0, sx = 1, sy = 1, sz = sx): THREE.Matrix4 {
+  tmpQ.setFromAxisAngle(UP, rotY);
+  return tmpM.compose(p, tmpQ, tmpS.set(sx, sy, sz));
+}
 
 export class FarmScene {
   readonly scene = new THREE.Scene();
@@ -92,14 +127,22 @@ export class FarmScene {
   readonly controls: OrbitControls;
   readonly fx: Fx;
   readonly post: Post;
+  private container: HTMLElement;
   private life: Life;
   private icons: IconSet;
   private tiles: TileView[] = [];
   private grass: THREE.InstancedMesh;
-  private saleSigns = new THREE.Group();
-  private fences = new THREE.Group();
+  // 인스턴스 풀
+  private basePool: InstancePool;
+  private cropPool: BatchPool;
+  private fencePool: InstancePool;
+  private decorPool: InstancePool;
+  private buildPool: BatchPool;
+  private signPool: InstancePool;
+  private coinSprites = new THREE.Group();
   private ownSig = '';
   private hover = new THREE.Group();
+  private hoverKey = '';
   private hoverRing: THREE.Mesh;
   private hoverFill: THREE.Mesh;
   private ghosts = new Map<BuildingId, THREE.Group>();
@@ -107,28 +150,43 @@ export class FarmScene {
   private hemi: THREE.HemisphereLight;
   private water: ReturnType<typeof createWater>;
   private sky: ReturnType<typeof createSky>;
-  private lamps: ReturnType<typeof createLamp>[] = [];
-  private houseWindows: THREE.MeshStandardMaterial;
-  private clouds: THREE.Group[] = [];
+  private clouds: THREE.Mesh[] = [];
   private elapsed = 0;
   private lastDt = 0;
+  private frame = 0;
   private raycaster = new THREE.Raycaster();
   private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  private sparkleMat = new THREE.SpriteMaterial({
+  private sparkles: THREE.Points;
+  private sparkleTiles: number[] = [];
+  private haloMat = new THREE.SpriteMaterial({
     map: sparkleTexture(),
+    color: 0xffc070,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     transparent: true,
+    opacity: 0,
   });
+  private sceneHalos: THREE.Sprite[] = [];
   private bubbleTex = new Map<string, THREE.SpriteMaterial>();
+  private coinMat: THREE.SpriteMaterial;
   private grassMats = [0x7fc152, 0x76b84b, 0x6c9a48].map((c) =>
     seasonal(new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 })),
   );
   private dayFactor = 1;
   readonly keys = new Set<string>();
+  // 품질
+  quality: Quality = 'high';
+  autoQuality = true;
+  onQualityChange: ((q: Quality) => void) | null = null;
+  private frameEma = 1 / 60;
+  private slowTime = 0;
+  private fastTime = 0;
+  private lastDowngrade = -999;
+  fps = 60;
 
   constructor(container: HTMLElement, icons: IconSet) {
     this.icons = icons;
+    this.container = container;
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
       powerPreference: 'high-performance',
@@ -140,6 +198,8 @@ export class FarmScene {
     this.renderer.toneMappingExposure = 0.98;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // 그림자는 몇 프레임에 한 번만 다시 그린다 (해는 천천히 움직인다)
+    this.renderer.shadowMap.autoUpdate = false;
     container.appendChild(this.renderer.domElement);
 
     this.camera = new THREE.PerspectiveCamera(
@@ -148,7 +208,7 @@ export class FarmScene {
       0.5,
       700,
     );
-    this.camera.position.set(0, 18.5, 20);
+    this.camera.position.set(0, 24, 26);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(0, 0, 1);
     this.controls.enableDamping = true;
@@ -169,20 +229,13 @@ export class FarmScene {
     this.controls.screenSpacePanning = false;
 
     this.post = new Post(this.renderer, this.scene, this.camera);
-    // 금속(코인·스프링클러) 반사용 환경광
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environmentIntensity = 0.15;
-    window.addEventListener('resize', () => {
-      const w = container.clientWidth;
-      const h = container.clientHeight;
-      this.camera.aspect = w / h;
-      this.camera.updateProjectionMatrix();
-      this.renderer.setSize(w, h);
-      this.post.resize(w, h);
-    });
+    pmrem.dispose();
+    window.addEventListener('resize', () => this.resize());
 
-    // 빛
+    // 빛 (점광원 없음: 가로등·창문은 발광 재질 + 블룸)
     this.hemi = new THREE.HemisphereLight(0xdff2ff, 0x7a6a40, 1.25);
     this.scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight(0xfff1d6, 2.6);
@@ -195,18 +248,27 @@ export class FarmScene {
     sc.far = 140;
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.035;
-    this.sun.shadow.radius = 3;
     this.scene.add(this.sun, this.sun.target);
     this.scene.fog = new THREE.Fog(0xcfeefc, 90, 260);
 
-    // 환경
     this.sky = createSky();
     this.scene.add(this.sky.mesh);
     this.scene.add(createTerrain());
     this.water = createWater();
     this.scene.add(this.water.mesh);
 
-    // 타일 + 풀 (타일마다 BLADES개)
+    this.basePool = new InstancePool(this.scene);
+    this.cropPool = new BatchPool(this.scene);
+    this.fencePool = new InstancePool(this.scene);
+    this.decorPool = new InstancePool(this.scene);
+    this.buildPool = new BatchPool(this.scene);
+    this.signPool = new InstancePool(this.scene);
+    this.scene.add(this.coinSprites);
+    this.coinMat = new THREE.SpriteMaterial({
+      map: bubbleTexture(this.icons.canvas.get('coin'), 0, 'rgba(255,246,220,0)'),
+    });
+
+    // 풀잎 (타일마다 BLADES개, 인스턴싱 1번)
     const bladeGeo = new THREE.ConeGeometry(0.07, 0.5, 3, 1);
     bladeGeo.translate(0, 0.25, 0);
     const bladeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
@@ -238,24 +300,44 @@ export class FarmScene {
       for (let x = 0; x < GRID; x++) {
         const root = new THREE.Group();
         root.position.copy(tileCenter(x, z));
+        root.matrixAutoUpdate = false;
+        root.updateMatrix();
         this.scene.add(root);
         this.tiles.push({
           root,
-          base: null,
-          baseSig: '',
-          crop: null,
-          cropSig: '',
+          baseKey: '',
+          cropKey: '',
+          pop: 0,
           building: null,
+          buildingDyn: null,
           buildingUid: null,
+          buildingType: null,
           bubble: null,
           bubbleSig: '',
-          sparkle: null,
           grassSig: '',
           bug: null,
+          halo: null,
+          ready: false,
         });
       }
     }
-    this.scene.add(this.saleSigns, this.fences);
+
+    // 수확 가능 반짝이: 점 하나씩 (드로우콜 1번)
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(GRID * GRID * 3), 3));
+    sg.setDrawRange(0, 0);
+    this.sparkles = new THREE.Points(
+      sg,
+      new THREE.PointsMaterial({
+        size: 1.1,
+        map: sparkleTexture(),
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        transparent: true,
+      }),
+    );
+    this.sparkles.frustumCulled = false;
+    this.scene.add(this.sparkles);
 
     // 커서
     const ringShape = new THREE.Shape();
@@ -295,9 +377,8 @@ export class FarmScene {
     this.hoverFill.renderOrder = 5;
     this.scene.add(this.hover);
 
-    const house = this.addDecor();
-    this.houseWindows = house.windows;
-    this.life = new Life(this.scene, house.chimney);
+    const chimney = this.addDecor();
+    this.life = new Life(this.scene, chimney);
     this.fx = new Fx(this.scene);
 
     this.renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -306,71 +387,164 @@ export class FarmScene {
     window.addEventListener('blur', () => this.keys.clear());
   }
 
-  private placeOnGround(o: THREE.Object3D, x: number, z: number, rot = 0): THREE.Object3D {
-    o.position.set(x, heightAt(x, z), z);
-    o.rotation.y = rot;
-    this.scene.add(o);
-    return o;
+  private resize(): void {
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+    this.post.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.post.resize(w, h);
   }
 
-  private addDecor(): { windows: THREE.MeshStandardMaterial; chimney: THREE.Vector3 } {
+  // ---------------- 품질 ----------------
+
+  setQuality(q: Quality): void {
+    if (q === this.quality && this.frame > 0) return;
+    this.quality = q;
+    const dpr = window.devicePixelRatio || 1;
+    this.renderer.setPixelRatio(
+      q === 'high' ? Math.min(dpr, 2) : q === 'medium' ? Math.min(dpr, 1.25) : Math.min(dpr, 0.85),
+    );
+    this.post.setQuality(q);
+    const size = q === 'high' ? 2048 : 1024;
+    if (this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.mapSize.set(size, size);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    }
+    this.grass.visible = q !== 'low';
+    this.sun.castShadow = q !== 'low';
+    this.resize();
+    this.renderer.shadowMap.needsUpdate = true;
+    this.onQualityChange?.(q);
+  }
+
+  /** 프레임 시간을 보고 품질을 자동으로 낮추거나 올린다. */
+  private autoTune(dt: number): void {
+    this.frameEma = this.frameEma * 0.95 + dt * 0.05;
+    this.fps = Math.round(1 / Math.max(1e-3, this.frameEma));
+    if (!this.autoQuality || this.elapsed < 4) return;
+    if (this.frameEma > 1 / 40) {
+      this.slowTime += dt;
+      this.fastTime = 0;
+    } else if (this.frameEma < 1 / 70) {
+      this.fastTime += dt;
+      this.slowTime = 0;
+    } else {
+      this.slowTime = Math.max(0, this.slowTime - dt);
+      this.fastTime = Math.max(0, this.fastTime - dt);
+    }
+    if (this.slowTime > 2.5 && this.quality !== 'low') {
+      this.slowTime = 0;
+      this.lastDowngrade = this.elapsed;
+      this.setQuality(this.quality === 'high' ? 'medium' : 'low');
+    } else if (
+      this.fastTime > 8 &&
+      this.quality !== 'high' &&
+      this.elapsed - this.lastDowngrade > 30
+    ) {
+      this.fastTime = 0;
+      this.setQuality(this.quality === 'low' ? 'medium' : 'high');
+    }
+  }
+
+  resetCamera(): void {
+    this.camera.position.set(0, 24, 26);
+    this.controls.target.set(0, 0, 1);
+  }
+
+  /** 지금 장면의 드로우콜 수 (디버그·측정용). */
+  drawCalls(): number {
+    return this.renderer.info.render.calls;
+  }
+
+  // ---------------- 정적 장식 ----------------
+
+  private addStatic(
+    obj: THREE.Object3D,
+    x: number,
+    z: number,
+    rot = 0,
+    scale = 1,
+    key?: string,
+  ): void {
+    const parts = key ? cachedParts(key, () => obj) : bake(obj).parts;
+    this.decorPool.set(
+      `d${this.decorCount++}`,
+      parts,
+      composeAt(tmpV.set(x, heightAt(x, z), z), rot, scale, scale),
+    );
+  }
+  private decorCount = 0;
+
+  private addDecor(): THREE.Vector3 {
     const house = createFarmhouse();
     const hx = -3;
     const hz = -HALF - 6.5;
-    this.placeOnGround(house.group, hx, hz);
-    const chimney = house.chimney.clone().add(house.group.position);
+    this.addStatic(house.group, hx, hz);
+    const chimney = house.chimney.clone().add(new THREE.Vector3(hx, heightAt(hx, hz), hz));
 
-    // 집 앞 돌길
+    const path = new THREE.Group();
     for (let i = 0; i < 6; i++) {
-      const z = hz + 3.8 + i * 0.75;
-      const st = mesh(
-        new THREE.CylinderGeometry(0.32, 0.34, 0.08, 7),
-        mat(0xc9c2b0),
-        hx + (i % 2 ? 0.25 : -0.25),
-        heightAt(hx, z) + 0.03,
-        z,
+      const z = 3.8 + i * 0.75;
+      path.add(
+        mesh(
+          new THREE.CylinderGeometry(0.32, 0.34, 0.08, 7),
+          mat(0xc9c2b0),
+          i % 2 ? 0.25 : -0.25,
+          heightAt(hx, hz + z) - heightAt(hx, hz) + 0.03,
+          z,
+        ),
       );
-      this.scene.add(st);
     }
-    this.placeOnGround(createWell(), hx + 6.5, hz + 1.5);
+    this.addStatic(path, hx, hz);
+    this.addStatic(createWell(), hx + 6.5, hz + 1.5);
     for (const [x, z, r] of [
       [hx - 5, hz + 1.5, 0.3],
       [hx - 5.6, hz + 2.6, 1.2],
       [hx - 4.2, hz + 2.9, 2.1],
-    ]) {
-      this.placeOnGround(createHay(), x, z, r);
-    }
+    ])
+      this.addStatic(createHay(), x, z, r, 1, 'hay');
 
-    // 연못 가장자리 돌 + 수련
     for (let i = 0; i < 16; i++) {
       const a = (i / 16) * Math.PI * 2;
-      const x = POND.x + Math.cos(a) * POND.rx * 0.82;
-      const z = POND.z + Math.sin(a) * POND.rz * 0.82;
-      const rk = createRock(0.5 + (i % 3) * 0.15, i);
-      this.placeOnGround(rk, x, z, a);
+      this.addStatic(
+        createRock(1, i % 6),
+        POND.x + Math.cos(a) * POND.rx * 0.82,
+        POND.z + Math.sin(a) * POND.rz * 0.82,
+        a,
+        0.5 + (i % 3) * 0.15,
+        `rock${i % 6}`,
+      );
     }
+    const lilies = new THREE.Group();
     for (let i = 0; i < 5; i++) {
       const pad = mesh(
         new THREE.CircleGeometry(0.35, 10, 0.3, Math.PI * 1.8).rotateX(-Math.PI / 2),
         mat(0x4f9a3c),
-        POND.x + Math.cos(i * 1.4) * 2,
-        SEA_LEVEL + 0.02,
-        POND.z + Math.sin(i * 1.4) * 1.4,
+        Math.cos(i * 1.4) * 2,
+        0,
+        Math.sin(i * 1.4) * 1.4,
       );
-      this.scene.add(pad);
+      lilies.add(pad);
       if (i % 2 === 0)
-        this.scene.add(
+        lilies.add(
           mesh(
             new THREE.SphereGeometry(0.1, 8, 6),
             mat(0xffb3cf),
             pad.position.x,
-            pad.position.y + 0.08,
+            0.08,
             pad.position.z,
           ),
         );
     }
+    this.decorPool.set(
+      'lilies',
+      bake(lilies).parts,
+      composeAt(tmpV.set(POND.x, SEA_LEVEL + 0.02, POND.z)),
+    );
 
-    // 나무 · 덤불 · 바위
     let seed = 11;
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     const avoid = (x: number, z: number) =>
@@ -386,13 +560,18 @@ export class FarmScene {
       const z = Math.sin(a) * r;
       if (avoid(x, z)) continue;
       const k = rnd();
-      if (k < 0.5)
-        this.placeOnGround(createTree(Math.floor(rnd() * 4), 0.85 + rnd() * 0.7), x, z, rnd() * 6);
-      else if (k < 0.8) this.placeOnGround(createBush(Math.floor(rnd() * 6)), x, z, rnd() * 6);
-      else this.placeOnGround(createRock(0.5 + rnd() * 0.8, i), x, z, rnd() * 6);
+      if (k < 0.5) {
+        const v = Math.floor(rnd() * 4);
+        this.addStatic(createTree(v, 1), x, z, rnd() * 6, 0.85 + rnd() * 0.7, `tree${v}`);
+      } else if (k < 0.8) {
+        const v = Math.floor(rnd() * 6);
+        this.addStatic(createBush(v), x, z, rnd() * 6, 1, `bush${v}`);
+      } else {
+        const v = i % 6;
+        this.addStatic(createRock(1, v), x, z, rnd() * 6, 0.5 + rnd() * 0.8, `rock${v}`);
+      }
     }
 
-    // 꽃밭
     const flowerGeo = new THREE.IcosahedronGeometry(0.07, 0);
     flowerGeo.translate(0, 0.22, 0);
     const flowers = new THREE.InstancedMesh(
@@ -413,9 +592,9 @@ export class FarmScene {
       fi++;
     }
     flowers.count = fi;
+    flowers.frustumCulled = false;
     this.scene.add(flowers);
 
-    // 가로등
     for (const [x, z] of [
       [-HALF - 1.4, -HALF - 1.4],
       [HALF + 1.4, -HALF - 1.4],
@@ -425,12 +604,15 @@ export class FarmScene {
       [2.2, HALF + 1.5],
       [hx + 2.2, hz + 4],
     ]) {
-      const l = createLamp();
-      this.placeOnGround(l.group, x, z);
-      this.lamps.push(l);
+      this.addStatic(createLamp().group, x, z, 0, 1, 'lamp');
+      const halo = new THREE.Sprite(this.haloMat);
+      halo.position.set(x, heightAt(x, z) + 2.05, z);
+      halo.scale.setScalar(2.2);
+      this.scene.add(halo);
+      this.sceneHalos.push(halo);
     }
 
-    // 구름
+    // 구름: 구름 하나 = 메시 하나
     const cm = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       flatShading: true,
@@ -445,12 +627,13 @@ export class FarmScene {
         p.scale.y = 0.7;
         c.add(p);
       }
-      c.position.set(-90 + i * 22, 20 + rnd() * 8, -50 + rnd() * 80);
-      c.userData.speed = 0.5 + rnd() * 0.6;
-      this.clouds.push(c);
-      this.scene.add(c);
+      const merged = new THREE.Mesh(bake(c).parts[0].geo, cm);
+      merged.position.set(-90 + i * 22, 20 + rnd() * 8, -50 + rnd() * 80);
+      merged.userData.speed = 0.5 + rnd() * 0.6;
+      this.clouds.push(merged);
+      this.scene.add(merged);
     }
-    return { windows: house.windows, chimney };
+    return chimney;
   }
 
   // ---------------- 상태 동기화 ----------------
@@ -480,7 +663,7 @@ export class FarmScene {
       const r1 = h1 - Math.floor(h1);
       const h2 = Math.sin((i * BLADES + b) * 78.233) * 12543.123;
       const r2 = h2 - Math.floor(h2);
-      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r1 * 6.28);
+      q.setFromAxisAngle(UP, r1 * 6.28);
       const hh = height * (0.6 + r2 * 0.8);
       s.set(height ? 1 : 0, hh || 0.0001, height ? 1 : 0);
       m.compose(
@@ -497,30 +680,70 @@ export class FarmScene {
     this.grass.instanceMatrix.needsUpdate = true;
   }
 
+  private baseParts(key: string): Part[] {
+    return cachedParts(`base:${key}`, () => {
+      if (key.startsWith('soil')) return createSoilBed(key[4] === '1', key[5] === '1');
+      const g = new THREE.Group();
+      const m = new THREE.Mesh(
+        grassTop,
+        this.grassMats[key === 'locked' ? 2 : key === 'grass0' ? 0 : 1],
+      );
+      m.receiveShadow = true;
+      g.add(m);
+      return g;
+    });
+  }
+
+  private cropMatrix(i: number, pop: number): THREE.Matrix4 {
+    const x = i % GRID;
+    const z = Math.floor(i / GRID);
+    const k = Math.sin(pop * 10) * pop;
+    return composeAt(
+      tileCenter(x, z),
+      ((i * 7) % 4) * (Math.PI / 2),
+      1 + k * 0.22,
+      1 - k * 0.18,
+      1 + k * 0.22,
+    );
+  }
+
+  private buildingMatrix(i: number, pop: number): THREE.Matrix4 {
+    const k = Math.sin(pop * 10) * pop;
+    return composeAt(
+      tileCenter(i % GRID, Math.floor(i / GRID)),
+      0,
+      1 + k * 0.22,
+      1 - k * 0.18,
+      1 + k * 0.22,
+    );
+  }
+
   sync(s: GameState): void {
     const night = isNight(s);
+    const byUid = new Map<number, Building>();
+    for (const b of s.buildings) byUid.set(b.uid, b);
+    const sparkleTiles: number[] = [];
+
     for (let i = 0; i < this.tiles.length; i++) {
       const t = s.tiles[i];
       const v = this.tiles[i];
       const x = i % GRID;
       const z = Math.floor(i / GRID);
 
+      // 바닥 (풀밭 · 밭)
       const wet = !!t.crop?.watered;
-      const baseSig = `${t.owned}${t.soil}${wet}${t.fert}`;
-      if (baseSig !== v.baseSig) {
-        v.baseSig = baseSig;
-        if (v.base) v.root.remove(v.base);
-        if (t.soil) v.base = createSoilBed(wet, t.fert);
-        else {
-          const b = new THREE.Mesh(
-            grassTop,
-            t.owned ? this.grassMats[(x + z) % 2] : this.grassMats[2],
-          );
-          b.position.y = t.owned ? 0 : -0.12;
-          b.receiveShadow = true;
-          v.base = b;
-        }
-        v.root.add(v.base);
+      const baseKey = !t.owned
+        ? 'locked'
+        : t.soil
+          ? `soil${wet ? 1 : 0}${t.fert ? 1 : 0}`
+          : t.building
+            ? 'grass1'
+            : `grass${(x + z) % 2}`;
+      if (baseKey !== v.baseKey) {
+        v.baseKey = baseKey;
+        const c = tileCenter(x, z);
+        if (!t.owned) c.y = -0.12;
+        this.basePool.set(`b${i}`, this.baseParts(baseKey), composeAt(c));
       }
       const grassSig = !t.owned ? 'wild' : !t.soil && !t.building ? 'short' : 'none';
       if (grassSig !== v.grassSig) {
@@ -528,6 +751,7 @@ export class FarmScene {
         this.setGrass(i, grassSig === 'wild' ? 0.85 : grassSig === 'short' ? 0.4 : 0);
       }
 
+      // 작물
       const withered = !!t.crop?.withered;
       const stage =
         t.crop && !withered
@@ -535,48 +759,81 @@ export class FarmScene {
             ? 3
             : Math.min(2, Math.floor(t.crop.growth * 3))
           : -1;
-      const cropSig = t.crop ? (withered ? 'dead' : `${t.crop.id}${stage}`) : '';
-      if (cropSig !== v.cropSig) {
-        v.cropSig = cropSig;
-        if (v.crop) v.root.remove(v.crop);
-        v.crop = t.crop ? (withered ? createWithered(i) : createCrop(t.crop.id, stage, i)) : null;
-        if (v.crop) {
-          v.crop.userData.pop = 0.6;
-          v.root.add(v.crop);
+      const variant = i % CROP_VARIANTS;
+      const cropKey = t.crop
+        ? withered
+          ? `dead${variant}`
+          : `${t.crop.id}${stage}v${variant}`
+        : '';
+      if (cropKey !== v.cropKey) {
+        const had = v.cropKey !== '';
+        v.cropKey = cropKey;
+        if (!t.crop) this.cropPool.remove(`c${i}`);
+        else {
+          const crop = t.crop;
+          const parts = cachedParts(`crop:${cropKey}`, () =>
+            withered ? createWithered(variant) : createCrop(crop.id, stage, variant * 17 + 3),
+          );
+          v.pop = had ? 0.45 : 0.6;
+          this.cropPool.set(`c${i}`, parts, this.cropMatrix(i, v.pop));
         }
       }
+      if (stage === 3) sparkleTiles.push(i);
+
       const hasBug = !!t.crop?.bug;
       if (hasBug && !v.bug) {
         v.bug = createBug();
         v.bug.position.set(0.25, 0.35, 0.2);
         v.root.add(v.bug);
+        v.root.matrixAutoUpdate = true;
       } else if (!hasBug && v.bug) {
         v.root.remove(v.bug);
         v.bug = null;
       }
-      const ready = stage === 3;
-      if (ready && !v.sparkle) {
-        const sp = new THREE.Sprite(this.sparkleMat);
-        sp.scale.set(0.9, 0.9, 1);
-        v.sparkle = sp;
-        v.root.add(sp);
-      } else if (!ready && v.sparkle) {
-        v.root.remove(v.sparkle);
-        v.sparkle = null;
-      }
 
+      // 건물: 정적 부분은 풀로, 움직이는 부분만 개별 오브젝트로
       if (t.building !== v.buildingUid) {
-        if (v.building) v.root.remove(v.building.group);
+        if (v.buildingDyn) v.root.remove(v.buildingDyn);
+        if (v.halo) v.root.remove(v.halo);
         v.building = null;
+        v.buildingDyn = null;
+        v.halo = null;
         v.buildingUid = t.building;
-        const b = s.buildings.find((q) => q.uid === t.building);
+        v.buildingType = null;
+        this.buildPool.remove(`k${i}`);
+        const b = t.building ? byUid.get(t.building) : undefined;
         if (b) {
-          v.building = createBuilding(b.type);
-          v.building.group.userData.pop = 0.9;
-          v.root.add(v.building.group);
+          const model = createBuilding(b.type);
+          const dynParts = splitDynamic(model.group);
+          const parts = cachedParts(`bld:${b.type}`, () => createBuilding(b.type).group);
+          v.pop = 0.9;
+          this.buildPool.set(`k${i}`, parts, this.buildingMatrix(i, v.pop));
+          const g = new THREE.Group();
+          for (const d of dynParts) g.add(d);
+          // 작은 움직이는 조각(벌·물방울·연기 등)은 그림자를 만들지 않는다
+          g.traverse((o) => {
+            const m = o as THREE.Mesh;
+            if (!m.isMesh) return;
+            m.geometry.computeBoundingSphere();
+            const r =
+              (m.geometry.boundingSphere?.radius ?? 0) * Math.max(m.scale.x, m.scale.y, m.scale.z);
+            if (r < 0.3 || (m as unknown as THREE.InstancedMesh).isInstancedMesh)
+              m.castShadow = false;
+          });
+          v.root.add(g);
+          v.root.matrixAutoUpdate = true;
+          v.building = model;
+          v.buildingDyn = g;
+          v.buildingType = b.type;
+          if (b.type === 'lamp') {
+            v.halo = new THREE.Sprite(this.haloMat);
+            v.halo.position.y = 2.05;
+            v.halo.scale.setScalar(2.2);
+            v.root.add(v.halo);
+          }
         }
       }
-      const b = t.building ? s.buildings.find((q) => q.uid === t.building) : null;
+      const b = t.building ? byUid.get(t.building) : undefined;
       const count = b ? storedCount(b) : 0;
       const out = b && count > 0 ? (Object.keys(b.out)[0] as ItemId) : null;
       const bubbleSig = b && out ? `${out}${count}` : '';
@@ -588,21 +845,15 @@ export class FarmScene {
           v.bubble = new THREE.Sprite(this.bubbleMaterial(out, count));
           v.bubble.renderOrder = 10;
           v.bubble.scale.set(1.15, 1.3, 1);
-          v.bubble.userData.height =
-            b.type === 'windmill'
-              ? 3.9
-              : b.type === 'sugarmill'
-                ? 3.2
-                : ['bakery', 'barn', 'dairy', 'juicer', 'jam', 'oilpress', 'loom'].includes(b.type)
-                  ? 2.9
-                  : 2.1;
+          v.bubble.userData.height = BUBBLE_HEIGHT[b.type] ?? 2.1;
           v.root.add(v.bubble);
+          v.root.matrixAutoUpdate = true;
         }
       }
       if (v.building && b) v.building.animate(this.elapsed, this.lastDt, b.working, night);
     }
+    this.sparkleTiles = sparkleTiles;
 
-    // 울타리 · 판매 표지판
     const ownSig = s.tiles.map((t) => (t.owned ? 1 : 0)).join('');
     if (ownSig !== this.ownSig) {
       this.ownSig = ownSig;
@@ -632,9 +883,7 @@ export class FarmScene {
         this.crowViews.set(key, { ...cv, t: 0, leaving: 0 });
       }
     }
-    for (const [key, v] of this.crowViews) {
-      if (!live.has(key) && !v.leaving) v.leaving = 0.001;
-    }
+    for (const [key, v] of this.crowViews) if (!live.has(key) && !v.leaving) v.leaving = 0.001;
   }
 
   private animateCrows(dt: number): void {
@@ -655,7 +904,6 @@ export class FarmScene {
         }
         continue;
       }
-      // 내려앉기 → 쪼기
       const landY = 0.15;
       v.group.position.y += (landY - v.group.position.y) * Math.min(1, dt * 3);
       v.group.position.x += (p.x + 0.2 - v.group.position.x) * Math.min(1, dt * 3);
@@ -668,7 +916,8 @@ export class FarmScene {
   }
 
   private rebuildFences(s: GameState): void {
-    this.fences.clear();
+    this.fencePool.clear('f');
+    const parts = cachedParts('fence', () => createFence(TILE));
     const owned = (x: number, z: number) =>
       x >= 0 && z >= 0 && x < GRID && z < GRID && s.tiles[z * GRID + x].owned;
     for (let z = 0; z < GRID; z++) {
@@ -682,33 +931,39 @@ export class FarmScene {
           [0, -1],
         ]) {
           if (owned(x + dx, z + dz)) continue;
-          const f = createFence(TILE);
-          f.position.set(c.x + (dx * TILE) / 2, 0, c.z + (dz * TILE) / 2);
-          if (dx) f.rotation.y = Math.PI / 2;
-          this.fences.add(f);
+          this.fencePool.set(
+            `f${x},${z},${dx},${dz}`,
+            parts,
+            composeAt(
+              tmpV.set(c.x + (dx * TILE) / 2, 0, c.z + (dz * TILE) / 2),
+              dx ? Math.PI / 2 : 0,
+            ),
+          );
         }
       }
     }
   }
 
   private rebuildSaleSigns(s: GameState): void {
-    this.saleSigns.clear();
-    const coinTex = bubbleTexture(this.icons.canvas.get('coin'), 0, 'rgba(255,246,220,0)');
+    this.signPool.clear('s');
+    this.coinSprites.clear();
+    const parts = cachedParts('salesign', () => {
+      const g = new THREE.Group();
+      g.add(mesh(new THREE.BoxGeometry(0.1, 0.9, 0.1), mat(0x8a5a32), 0, 0.45, 0));
+      g.add(mesh(new THREE.BoxGeometry(0.75, 0.42, 0.07), mat(0xe9cf8e), 0, 0.8, 0));
+      g.add(mesh(new THREE.BoxGeometry(0.62, 0.06, 0.08), mat(0xd8434a), 0, 0.8, 0.01));
+      return g;
+    });
     for (let z = 0; z < GRID; z += PLOT) {
       for (let x = 0; x < GRID; x += PLOT) {
         if (!canBuyPlot(s, x, z)) continue;
         const p = tileCenter(x, z).add(new THREE.Vector3(TILE / 2, -0.12, TILE / 2));
-        const sign = new THREE.Group();
-        sign.add(mesh(new THREE.BoxGeometry(0.1, 0.9, 0.1), mat(0x8a5a32), 0, 0.45, 0));
-        sign.add(mesh(new THREE.BoxGeometry(0.75, 0.42, 0.07), mat(0xe9cf8e), 0, 0.8, 0));
-        sign.add(mesh(new THREE.BoxGeometry(0.62, 0.06, 0.08), mat(0xd8434a), 0, 0.8, 0.01));
-        const coin = new THREE.Sprite(new THREE.SpriteMaterial({ map: coinTex, depthTest: true }));
+        this.signPool.set(`s${x},${z}`, parts, composeAt(p));
+        const coin = new THREE.Sprite(this.coinMat);
         coin.scale.set(0.95, 1.07, 1);
-        coin.position.y = 1.55;
-        coin.userData.bob = true;
-        sign.add(coin);
-        sign.position.copy(p);
-        this.saleSigns.add(sign);
+        coin.position.set(p.x, p.y + 1.55, p.z);
+        coin.userData.baseY = p.y + 1.55;
+        this.coinSprites.add(coin);
       }
     }
   }
@@ -733,7 +988,6 @@ export class FarmScene {
     const sunDir = new THREE.Vector3(Math.cos(ang) * 0.85, elev, 0.42).normalize();
     const lightDir = sunDir.clone();
     lightDir.y = Math.max(0.28, lightDir.y);
-    // 밤에는 달빛 방향
     if (elev < -0.05) lightDir.set(-sunDir.x, Math.max(0.4, -sunDir.y), 0.5).normalize();
     this.sun.position.copy(target).addScaledVector(lightDir.normalize(), 60);
     this.sun.target.position.copy(target);
@@ -768,18 +1022,14 @@ export class FarmScene {
     (this.scene.fog as THREE.Fog).far = 260 - c * 120;
 
     const night = isNight(s);
-    for (const l of this.lamps) {
-      l.light.intensity += ((night ? 10 : 0) - l.light.intensity) * 0.08;
-      l.bulb.emissiveIntensity = l.light.intensity / 4;
-    }
-    this.houseWindows.emissiveIntensity = night ? 1.8 : 0;
-    // 밤에는 말풍선·표지판이 블룸으로 번지지 않게 어둡게
+    const glow = night ? 1 : 0;
+    BULB.emissiveIntensity += (glow * 3 - BULB.emissiveIntensity) * 0.08;
+    GLASS.emissiveIntensity += (glow * 1.6 - GLASS.emissiveIntensity) * 0.08;
+    this.haloMat.opacity = (BULB.emissiveIntensity / 3) * 0.8;
     const dim = 0.55 + day * 0.45;
     for (const m of this.bubbleTex.values()) m.color.setScalar(dim);
-    this.saleSigns.traverse((o) => {
-      if ((o as THREE.Sprite).isSprite) (o as THREE.Sprite).material.color.setScalar(dim);
-    });
-    this.sparkleMat.opacity = 0.35 + day * 0.65;
+    this.coinMat.color.setScalar(dim);
+    (this.sparkles.material as THREE.PointsMaterial).opacity = 0.35 + day * 0.65;
     this.post.setMood(day, dusk + (s.weather === 'heat' ? 0.5 : 0));
   }
 
@@ -865,18 +1115,21 @@ export class FarmScene {
     const raining = this.weather === 'rain' || this.weather === 'storm';
     const snowing = this.weather === 'snow';
     const tgt = this.controls.target;
+    // 낮은 품질에서는 빗방울·눈송이 수를 줄인다
+    const share = this.quality === 'low' ? 0.4 : this.quality === 'medium' ? 0.7 : 1;
     if (this.rain) {
       this.rain.visible = raining;
       if (raining) {
         this.rain.position.set(tgt.x, 0, tgt.z);
         const p = this.rain.geometry.attributes.position as THREE.BufferAttribute;
+        const n = Math.floor((p.count / 2) * share) * 2;
+        this.rain.geometry.setDrawRange(0, n);
         const fall = dt * (this.weather === 'storm' ? 34 : 26);
-        for (let i = 0; i < p.count; i += 2) {
+        for (let i = 0; i < n; i += 2) {
           let y = p.getY(i) - fall;
           if (y < 0) y += 22;
           p.setY(i, y);
           p.setY(i + 1, y - 0.7);
-          p.setX(i + 1, p.getX(i) + 0.12);
         }
         p.needsUpdate = true;
       }
@@ -886,7 +1139,9 @@ export class FarmScene {
       if (snowing) {
         this.snow.position.set(tgt.x, 0, tgt.z);
         const p = this.snow.geometry.attributes.position as THREE.BufferAttribute;
-        for (let i = 0; i < p.count; i++) {
+        const n = Math.floor(p.count * share);
+        this.snow.geometry.setDrawRange(0, n);
+        for (let i = 0; i < n; i++) {
           let y = p.getY(i) - dt * 1.6;
           if (y < 0) y += 22;
           p.setY(i, y);
@@ -895,7 +1150,6 @@ export class FarmScene {
         p.needsUpdate = true;
       }
     }
-    // 번개
     this.flash = Math.max(0, this.flash - dt * 3);
     if (this.weather === 'storm') {
       this.flashTimer -= dt;
@@ -925,11 +1179,15 @@ export class FarmScene {
     return x >= 0 && z >= 0 && x < GRID && z < GRID ? { x, z } : null;
   }
 
+  /** 커서 표시. 같은 칸·색이면 아무것도 다시 만들지 않는다. */
   setHover(
     cells: [number, number][] | null,
     tone: 'ok' | 'bad' | 'info',
     ghost: BuildingId | null = null,
   ): void {
+    const key = cells ? `${cells.map((c) => c.join(',')).join(';')}|${tone}|${ghost}` : '';
+    if (key === this.hoverKey) return;
+    this.hoverKey = key;
     this.hover.clear();
     if (!cells) return;
     const color = tone === 'ok' ? 0xffe36b : tone === 'bad' ? 0xff6b5b : 0xffffff;
@@ -946,30 +1204,22 @@ export class FarmScene {
     if (ghost && cells.length === 1) {
       let gm = this.ghosts.get(ghost);
       if (!gm) {
-        gm = createBuilding(ghost).group;
-        gm.traverse((o) => {
-          const m = o as THREE.Mesh;
-          if (m.isMesh) {
-            m.material = new THREE.MeshStandardMaterial({
-              color: 0xffffff,
-              transparent: true,
-              opacity: 0.45,
-              depthWrite: false,
-            });
-            m.castShadow = false;
-          }
+        const ghostMat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.45,
+          depthWrite: false,
         });
+        const model = createBuilding(ghost).group;
+        const g = new THREE.Group();
+        for (const p of bake(model).parts) g.add(new THREE.Mesh(p.geo, ghostMat));
+        gm = g;
         this.ghosts.set(ghost, gm);
       }
-      const c = tileCenter(cells[0][0], cells[0][1]);
-      gm.position.copy(c);
-      gm.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (m.isMesh)
-          (m.material as THREE.MeshStandardMaterial).color.setHex(
-            tone === 'ok' ? 0xfff2b0 : 0xff8a7a,
-          );
-      });
+      gm.position.copy(tileCenter(cells[0][0], cells[0][1]));
+      const m = (gm.children[0] as THREE.Mesh | undefined)?.material as
+        THREE.MeshStandardMaterial | undefined;
+      m?.color.setHex(tone === 'ok' ? 0xfff2b0 : 0xff8a7a);
       this.hover.add(gm);
     }
   }
@@ -985,8 +1235,7 @@ export class FarmScene {
   // ---------------- 효과 ----------------
 
   poke(x: number, z: number): void {
-    const v = this.tiles[z * GRID + x];
-    for (const o of [v.crop, v.building?.group]) if (o) o.userData.pop = 0.6;
+    this.tiles[z * GRID + x].pop = 0.6;
   }
   effectTill(x: number, z: number): void {
     this.fx.dust(tileCenter(x, z));
@@ -1010,6 +1259,8 @@ export class FarmScene {
   render(dt: number): void {
     this.elapsed += dt;
     this.lastDt = dt;
+    this.frame++;
+    this.autoTune(dt);
     wind.uTime.value = this.elapsed;
     this.water.uniforms.uTime.value = this.elapsed;
     this.sky.uniforms.uTime.value = this.elapsed;
@@ -1020,7 +1271,7 @@ export class FarmScene {
     this.camera.getWorldDirection(fwd);
     fwd.y = 0;
     fwd.normalize();
-    const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0));
+    const right = new THREE.Vector3().crossVectors(fwd, UP);
     if (k.has('KeyW') || k.has('ArrowUp')) move.add(fwd);
     if (k.has('KeyS') || k.has('ArrowDown')) move.sub(fwd);
     if (k.has('KeyD') || k.has('ArrowRight')) move.add(right);
@@ -1048,33 +1299,41 @@ export class FarmScene {
       c.position.x += c.userData.speed * dt;
       if (c.position.x > 110) c.position.x = -110;
     }
-    for (const v of this.tiles) {
-      for (const o of [v.crop, v.building?.group]) {
-        if (o && o.userData.pop > 0) {
-          o.userData.pop = Math.max(0, o.userData.pop - dt * 2.4);
-          const p = o.userData.pop;
-          o.scale.set(
-            1 + Math.sin(p * 10) * p * 0.22,
-            1 - Math.sin(p * 10) * p * 0.18,
-            1 + Math.sin(p * 10) * p * 0.22,
-          );
+
+    // 톡 튀는 연출: 해당 타일의 인스턴스 행렬만 갱신
+    for (let i = 0; i < this.tiles.length; i++) {
+      const v = this.tiles[i];
+      if (v.pop > 0) {
+        v.pop = Math.max(0, v.pop - dt * 2.4);
+        if (v.cropKey) this.cropPool.setMatrix(`c${i}`, this.cropMatrix(i, v.pop));
+        if (v.buildingDyn) {
+          this.buildPool.setMatrix(`k${i}`, this.buildingMatrix(i, v.pop));
+          const kk = Math.sin(v.pop * 10) * v.pop;
+          v.buildingDyn.scale.set(1 + kk * 0.22, 1 - kk * 0.18, 1 + kk * 0.22);
         }
-      }
-      if (v.sparkle) {
-        v.sparkle.position.y = 1.5 + Math.sin(this.elapsed * 3 + v.root.position.x) * 0.15;
-        const sc = 0.75 + Math.sin(this.elapsed * 5 + v.root.position.z) * 0.15;
-        v.sparkle.scale.set(sc, sc, 1);
       }
       if (v.bubble)
         v.bubble.position.y =
           v.bubble.userData.height + Math.sin(this.elapsed * 2.5 + v.root.position.x) * 0.12;
+      if (v.bug) v.bug.rotation.y = Math.sin(this.elapsed * 3 + v.root.position.x) * 0.6;
     }
-    this.saleSigns.children.forEach((sign, i) => {
-      const coin = sign.children[3];
-      if (coin) coin.position.y = 1.55 + Math.sin(this.elapsed * 2 + i) * 0.08;
+
+    // 반짝이 점 갱신
+    const sp = this.sparkles.geometry.attributes.position as THREE.BufferAttribute;
+    this.sparkleTiles.forEach((i, n) => {
+      const c = tileCenter(i % GRID, Math.floor(i / GRID));
+      sp.setXYZ(n, c.x, 1.5 + Math.sin(this.elapsed * 3 + c.x) * 0.15, c.z);
     });
-    const pulse = 0.75 + Math.sin(this.elapsed * 6) * 0.25;
-    (this.hoverRing.material as THREE.MeshBasicMaterial).opacity = pulse;
+    sp.needsUpdate = true;
+    this.sparkles.geometry.setDrawRange(0, this.sparkleTiles.length);
+    (this.sparkles.material as THREE.PointsMaterial).size =
+      0.95 + Math.sin(this.elapsed * 5) * 0.15;
+
+    this.coinSprites.children.forEach((coin, i) => {
+      coin.position.y = coin.userData.baseY + Math.sin(this.elapsed * 2 + i) * 0.08;
+    });
+    (this.hoverRing.material as THREE.MeshBasicMaterial).opacity =
+      0.75 + Math.sin(this.elapsed * 6) * 0.25;
     this.life.update(
       this.elapsed,
       dt,
@@ -1084,16 +1343,26 @@ export class FarmScene {
     );
     this.animateWeather(dt);
     this.animateCrows(dt);
-    for (const v of this.tiles)
-      if (v.bug) v.bug.rotation.y = Math.sin(this.elapsed * 3 + v.root.position.x) * 0.6;
     this.fx.update(dt);
+
+    for (const p of [
+      this.basePool,
+      this.cropPool,
+      this.fencePool,
+      this.decorPool,
+      this.buildPool,
+      this.signPool,
+    ])
+      p.flush();
+    if (this.frame % (this.quality === 'high' ? 2 : 3) === 0)
+      this.renderer.shadowMap.needsUpdate = true;
     this.post.render();
   }
 
   private rotateBy(a: number): void {
     const tgt = this.controls.target;
     const off = this.camera.position.clone().sub(tgt);
-    off.applyAxisAngle(new THREE.Vector3(0, 1, 0), a);
+    off.applyAxisAngle(UP, a);
     this.camera.position.copy(tgt).add(off);
   }
 }

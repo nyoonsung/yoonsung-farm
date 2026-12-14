@@ -30,7 +30,7 @@ import {
 import * as G from './game.ts';
 import { renderIcons } from './icons.ts';
 import type { ToolKind } from './models.ts';
-import { FarmScene } from './scene.ts';
+import { FarmScene, type Quality } from './scene.ts';
 
 type ToolId = ToolKind;
 const TOOLS: { id: ToolId; name: string }[] = [
@@ -462,6 +462,109 @@ function showBuilding(uid: number): void {
   panelUid = uid;
 }
 
+// ---------- 설정 ----------
+type QualitySetting = 'auto' | Quality;
+interface Settings {
+  quality: QualitySetting;
+  fps: boolean;
+  replant: boolean;
+}
+const SETTINGS_KEY = 'yoonsung-farm-settings';
+const settings: Settings = { quality: 'auto', fps: false, replant: true };
+try {
+  Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}'));
+} catch {
+  /* 기본값 */
+}
+function saveSettings(): void {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    /* 저장 불가 */
+  }
+}
+const QUALITY_NAME: Record<QualitySetting, string> = {
+  auto: '자동',
+  high: '높음',
+  medium: '보통',
+  low: '낮음',
+};
+function applySettings(): void {
+  farm.autoQuality = settings.quality === 'auto';
+  if (settings.quality !== 'auto') farm.setQuality(settings.quality);
+  $('fps').hidden = !settings.fps;
+}
+farm.onQualityChange = (q) => {
+  if (settings.quality === 'auto' && started)
+    toast(`그래픽 품질을 '${QUALITY_NAME[q]}'(으)로 자동 조정했어요`, 'info', undefined, 2200);
+};
+
+function settingsHtml(): string {
+  const seg = (['auto', 'high', 'medium', 'low'] as QualitySetting[])
+    .map(
+      (q) =>
+        `<button data-q="${q}" class="${settings.quality === q ? 'on' : ''}">${QUALITY_NAME[q]}</button>`,
+    )
+    .join('');
+  return `<div class="settings">
+    <div class="row"><div><b>그래픽 품질</b><span>지금: ${QUALITY_NAME[farm.quality]} · 자동은 버벅이면 알아서 낮춰요</span></div><div class="seg2">${seg}</div></div>
+    <div class="row"><div><b>자동 다시 심기</b><span>모두 거두기(H) 후 같은 씨앗을 바로 심어요</span></div><button class="switch ${settings.replant ? 'on' : ''}" data-set="replant" aria-label="자동 다시 심기"></button></div>
+    <div class="row"><div><b>FPS 표시</b><span>초당 프레임 수를 위쪽에 보여 줘요</span></div><button class="switch ${settings.fps ? 'on' : ''}" data-set="fps" aria-label="FPS 표시"></button></div>
+  </div>`;
+}
+function bindSettings(card: HTMLElement): void {
+  card.querySelectorAll<HTMLElement>('[data-q]').forEach((b) =>
+    b.addEventListener('click', () => {
+      settings.quality = b.dataset.q as QualitySetting;
+      saveSettings();
+      applySettings();
+      card.querySelector('.settings')!.outerHTML = settingsHtml();
+      bindSettings(card);
+    }),
+  );
+  card.querySelectorAll<HTMLElement>('[data-set]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const k = b.dataset.set as 'fps' | 'replant';
+      settings[k] = !settings[k];
+      saveSettings();
+      applySettings();
+      b.classList.toggle('on', settings[k]);
+    }),
+  );
+}
+
+// ---------- 모두 거두기 ----------
+function harvestEverything(): void {
+  if (!G.readyCount(state)) {
+    toast('지금 거둘 것이 없어요', 'info');
+    return;
+  }
+  const r = G.harvestAll(state, settings.replant);
+  // 화면 연출은 앞쪽 몇 개만 (DOM을 너무 많이 만들지 않게)
+  let shown = 0;
+  const rest: G.GameEvent[] = [];
+  for (const e of r.events) {
+    if (e.type === 'harvest' || e.type === 'collect') {
+      if (shown++ < 10) handleEvents([e]);
+      else {
+        farm.poke(e.x, e.z);
+        if (e.type === 'harvest' && shown < 30) farm.effectHarvest(e.x, e.z, e.item, e.golden);
+      }
+    } else rest.push(e);
+  }
+  handleEvents(rest);
+  const parts = [
+    r.crops && `작물 ${r.crops}칸`,
+    r.buildings && `건물 ${r.buildings}곳`,
+    r.replanted && `다시 심기 ${r.replanted}칸`,
+  ].filter(Boolean);
+  if (parts.length) toast(`모두 거뒀어요 · ${parts.join(' · ')}`, 'good');
+  if (r.full) toast('창고가 가득 찼어요! 팔거나 창고를 넓혀 주세요', 'bad');
+  renderTools();
+}
+$('harvest-all').addEventListener('click', harvestEverything);
+$('home-btn').addEventListener('click', () => farm.resetCamera());
+
 function showMenu(): void {
   const st = state.stats;
   openModal(
@@ -469,10 +572,12 @@ function showMenu(): void {
      <p>${G.year(state)}년차 ${SEASON_NAME[G.season(state)]} · ${state.day}일차 · 레벨 ${state.level}</p>
      <div class="stats"><div><b>${fmt(st.harvested)}</b><span>수확</span></div><div><b>${fmt(st.crafted)}</b><span>가공</span></div><div><b>${fmt(st.ordersDone)}</b><span>주문 완료</span></div>
      <div><b>${st.golden}</b><span>황금 작물</span></div><div><b>${st.ships}</b><span>화물선</span></div><div><b>${st.festivals}</b><span>축제</span></div></div>
+     ${settingsHtml()}
      <div class="buttons"><button class="btn ghost" data-reset>처음부터</button><button class="btn orange" data-close>계속하기</button></div>
      <p style="margin:14px 0 0;font-size:12.5px">진행 상황은 이 브라우저에 자동 저장돼요.</p>`,
     (card) => {
       bindClose(card);
+      bindSettings(card);
       card.querySelector('[data-reset]')?.addEventListener('click', () => {
         openModal(
           '<h2>정말 처음부터?</h2><p>지금 농장은 모두 사라져요.</p><div class="buttons"><button class="btn ghost" data-close>아니요</button><button class="btn orange" data-yes>새로 시작</button></div>',
@@ -511,7 +616,7 @@ $('weather-pill').addEventListener('click', () => {
 function renderTools(): void {
   $('tools').innerHTML = TOOLS.map(
     (t, i) =>
-      `<button class="tool ${t.id === tool ? 'on' : ''}" data-tool="${t.id}" aria-label="${t.name}"><kbd>${i + 1}</kbd>${ico(icons.tool[t.id])}<span>${t.name}</span>${t.id === 'fert' ? `<em class="cnt">${state.inv.fertilizer}</em>` : ''}</button>`,
+      `<button class="tool ${t.id === tool ? 'on' : ''}" data-tool="${t.id}" aria-label="${t.name}" title="${t.name} (${i + 1})"><kbd>${i + 1}</kbd>${ico(icons.tool[t.id])}<span>${t.name}</span>${t.id === 'fert' ? `<em class="cnt">${state.inv.fertilizer}</em>` : ''}</button>`,
   ).join('');
   renderPicker();
 }
@@ -601,6 +706,8 @@ window.addEventListener('keydown', (e) => {
   const n = Number(e.key);
   if (n >= 1 && n <= TOOLS.length) setTool(TOOLS[n - 1].id);
   if (e.code === 'KeyP') setSpeed(speed === 0 ? 1 : 0);
+  if (e.code === 'KeyH') harvestEverything();
+  if (e.code === 'KeyR') farm.resetCamera();
 });
 
 function setSpeed(v: number): void {
@@ -1161,8 +1268,8 @@ function start(fresh: boolean): void {
   $('title').classList.add('out');
   setTimeout(() => ($('title').hidden = true), 520);
   for (const id of ['hud-left', 'hud-right', 'side', 'toolbar']) $(id).hidden = false;
-  farm.camera.position.set(0, 24, 26);
-  farm.controls.target.set(0, 0, 1);
+  farm.resetCamera();
+  applySettings();
   renderTools();
   setSpeed(1);
   toast(
@@ -1193,6 +1300,9 @@ let titleAngle = 0.4;
 let tipShown = '';
 let panelTimer = 0;
 let fertShown = -1;
+let uiTimer = 0;
+let readyShown = -1;
+let fpsTimer = 0;
 farm.renderer.setAnimationLoop(() => {
   timer.update();
   const dt = Math.min(0.1, timer.getDelta());
@@ -1209,9 +1319,25 @@ farm.renderer.setAnimationLoop(() => {
   if (speed > 0 && (!modalOpen || panelUid !== null)) handleEvents(G.tick(state, dt * speed));
   farm.sync(state);
   farm.render(dt);
-  renderTop();
-  renderPanels();
   refreshHover();
+  // DOM 갱신은 초당 약 8번이면 충분하다 (매 프레임 하면 버벅임의 원인)
+  uiTimer += dt;
+  if (uiTimer > 0.12) {
+    uiTimer = 0;
+    renderTop();
+    renderPanels();
+    const ready = G.readyCount(state);
+    if (ready !== readyShown) {
+      readyShown = ready;
+      $('ready-count').textContent = String(ready);
+      $('harvest-all').hidden = ready === 0;
+    }
+  }
+  fpsTimer += dt;
+  if (settings.fps && fpsTimer > 0.5) {
+    fpsTimer = 0;
+    $('fps').textContent = `${farm.fps} FPS · ${QUALITY_NAME[farm.quality]}`;
+  }
   if (fertShown !== state.inv.fertilizer) {
     fertShown = state.inv.fertilizer;
     const cnt = document.querySelector('[data-tool="fert"] .cnt');
@@ -1254,6 +1380,8 @@ if (new URLSearchParams(location.search).has('qa')) {
       setTool,
       setTab,
       renderTools,
+      harvestEverything,
+      settings,
     },
   });
 }

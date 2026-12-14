@@ -376,3 +376,38 @@ test('밸런스: 씨앗값보다 수확 가치가 큼, 가공품은 재료보다
   }
   assert.ok(ITEM_ORDER.length >= 35);
 });
+
+test('모두 수확: 작물·건물 생산품을 한 번에, 자동 다시 심기', () => {
+  const s = fresh();
+  rich(s, 3); // 레벨 3: 벌레가 아직 안 생김
+  calm(s);
+  for (const [x, z] of [
+    [C, C],
+    [C + 1, C],
+    [C, C + 1],
+  ])
+    G.plant(s, x, z, 'carrot');
+  G.build(s, 7, 7, 'coop');
+  grow(s, 30);
+  assert.equal(G.readyCount(s), 4);
+  const coins = s.coins;
+  const r = G.harvestAll(s, true);
+  assert.equal(r.crops, 3);
+  assert.equal(r.buildings, 1);
+  assert.equal(r.replanted, 3);
+  assert.ok(s.inv.carrot >= 6 && s.inv.egg >= 1);
+  assert.equal(G.tileAt(s, C, C).crop.growth, 0, '다시 심어짐');
+  assert.equal(s.coins, coins - 3 * CROPS.carrot.seedCost);
+  assert.equal(G.readyCount(s), 0);
+});
+
+test('모두 수확: 창고가 차면 멈춤', () => {
+  const s = fresh();
+  calm(s);
+  G.plant(s, C, C, 'carrot');
+  grow(s, 30);
+  s.inv.wheat = s.storageCap;
+  const r = G.harvestAll(s);
+  assert.equal(r.full, true);
+  assert.equal(r.crops, 0);
+});

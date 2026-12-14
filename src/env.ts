@@ -341,6 +341,8 @@ export function windy(
         `#include <begin_vertex>
         #ifdef USE_INSTANCING
           vec4 wpos = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
+        #elif defined(USE_BATCHING)
+          vec4 wpos = modelMatrix * batchingMatrix * vec4(transformed, 1.0);
         #else
           vec4 wpos = modelMatrix * vec4(transformed, 1.0);
         #endif

@@ -2,6 +2,7 @@
 // models.ts와 서로 불러오므로 이 파일의 최상위에서는 models.ts 함수를 호출하지 않는다 (모두 함수 안에서만).
 
 import * as THREE from 'three';
+import { dyn } from './batch.ts';
 import type { BuildingId, CropId, ItemId } from './data.ts';
 import { ITEMS } from './data.ts';
 import {
@@ -12,6 +13,7 @@ import {
   createTree,
   gable,
   glassMat,
+  particleSet,
   leafMat,
   mat,
   mesh,
@@ -442,7 +444,7 @@ function smokePuffs(
   const puffs = Array.from({ length: 5 }, (_, i) => {
     const p = new THREE.Mesh(new THREE.IcosahedronGeometry(0.12, 0), m.clone());
     p.userData.phase = i / 5;
-    g.add(p);
+    g.add(dyn(p));
     return p;
   });
   return (t, on) => {
@@ -531,7 +533,7 @@ export function createBuildingExtra(type: BuildingId): BuildingModel | null {
         body.add(mesh(new THREE.BoxGeometry(0.04, 0.04, 0.02), mat(0x2a1f18), x, 0.42, 0.16));
       for (const x of [-0.55, 0.55])
         body.add(mesh(new THREE.ConeGeometry(0.06, 0.14, 5), mat(0xe2bd5e), x, -0.05, 0));
-      g.add(body);
+      g.add(dyn(body));
       animate = (t) => {
         body.rotation.z = Math.sin(t * 1.3) * 0.05;
       };
@@ -643,7 +645,7 @@ export function createBuildingExtra(type: BuildingId): BuildingModel | null {
             0,
           ),
         );
-        g.add(b);
+        g.add(dyn(b));
         return b;
       });
       animate = (t) => {
@@ -686,7 +688,7 @@ export function createBuildingExtra(type: BuildingId): BuildingModel | null {
       }
       g.add(mesh(new THREE.BoxGeometry(0.3, 0.24, 0.05), glassMat(), 0, 1.25, 0.36));
       const cow = animal('cow');
-      g.add(cow);
+      g.add(dyn(cow));
       animate = (t) => {
         const a = t * 0.25;
         cow.position.set(Math.cos(a) * 0.55, 0, 0.62 + Math.sin(a) * 0.15);
@@ -711,7 +713,7 @@ export function createBuildingExtra(type: BuildingId): BuildingModel | null {
       const sheep = [animal('sheep'), animal('sheep')];
       sheep.forEach((s2) => {
         s2.scale.setScalar(0.85);
-        g.add(s2);
+        g.add(dyn(s2));
       });
       animate = (t) => {
         sheep.forEach((s2, i) => {
@@ -776,7 +778,7 @@ export function createBuildingExtra(type: BuildingId): BuildingModel | null {
           1.75,
           0.1,
         );
-        g.add(orange);
+        g.add(dyn(orange));
         anim = (_t, dt, w) => {
           orange.rotation.y += (w ? 3 : 0.3) * dt;
         };
@@ -819,7 +821,7 @@ export function createBuildingExtra(type: BuildingId): BuildingModel | null {
           0.25,
         );
         wheel.rotation.z = Math.PI / 2;
-        g.add(wheel);
+        g.add(dyn(wheel));
         g.add(
           mesh(new THREE.CylinderGeometry(0.4, 0.42, 0.1, 16), mat(0x7f7c74), 0.88, 0.05, 0.25),
         );
@@ -843,11 +845,9 @@ export function createBuildingExtra(type: BuildingId): BuildingModel | null {
           );
       }
       const puff = shop.chimneyTop ? smokePuffs(g, shop.chimneyTop) : null;
-      const win = shop.win.material as THREE.MeshStandardMaterial;
-      animate = (t, dt, working, night) => {
+      animate = (t, dt, working) => {
         anim?.(t, dt, working);
         puff?.(t, working);
-        win.emissiveIntensity = working || night ? 1.5 : 0;
       };
       break;
     }
@@ -897,12 +897,8 @@ export function createBuildingExtra(type: BuildingId): BuildingModel | null {
       break;
     }
     case 'lamp': {
-      const l = createLamp();
-      l.group.remove(l.light); // 장식 가로등은 빛 대신 발광만 (조명 개수가 늘면 셰이더가 다시 컴파일됨)
-      g.add(l.group);
-      animate = (_t, _dt, _w, night) => {
-        l.bulb.emissiveIntensity = night ? 3 : 0;
-      };
+      // 전구는 공용 재질 — 밤이 되면 장면이 한꺼번에 켠다
+      g.add(createLamp().group);
       break;
     }
     case 'birdbath': {
@@ -932,7 +928,7 @@ export function createBuildingExtra(type: BuildingId): BuildingModel | null {
         ),
       );
       bird.position.set(0.42, 0.86, 0);
-      g.add(bird);
+      g.add(dyn(bird));
       animate = (t) => {
         bird.rotation.y = Math.sin(t * 0.7) * 1.2;
         bird.children[1].position.y = 0.15 - Math.max(0, Math.sin(t * 2.3)) * 0.05;
@@ -1003,23 +999,19 @@ export function createBuildingExtra(type: BuildingId): BuildingModel | null {
         opacity: 0.8,
         emissive: 0x335566,
       });
-      const drops = Array.from({ length: 28 }, (_, i) => {
-        const d = new THREE.Mesh(new THREE.SphereGeometry(0.035, 5, 4), dropMat);
-        d.userData.a = (i / 28) * Math.PI * 2;
-        d.userData.p = (i * 0.37) % 1;
-        g.add(d);
-        return d;
-      });
+      const drops = particleSet(new THREE.SphereGeometry(0.035, 5, 4), dropMat, 28);
+      g.add(drops);
+      const tmp = new THREE.Object3D();
       animate = (t) => {
-        for (const d of drops) {
-          const k = (t * 0.9 + d.userData.p) % 1;
+        for (let i = 0; i < 28; i++) {
+          const k = (t * 0.9 + ((i * 0.37) % 1)) % 1;
           const r = 0.05 + k * 0.55;
-          d.position.set(
-            Math.cos(d.userData.a) * r,
-            1.42 + k * 0.4 - k * k * 1.3,
-            Math.sin(d.userData.a) * r,
-          );
+          const ang = (i / 28) * Math.PI * 2;
+          tmp.position.set(Math.cos(ang) * r, 1.42 + k * 0.4 - k * k * 1.3, Math.sin(ang) * r);
+          tmp.updateMatrix();
+          drops.setMatrixAt(i, tmp.matrix);
         }
+        drops.instanceMatrix.needsUpdate = true;
       };
       break;
     }
@@ -1078,7 +1070,7 @@ export function createBuildingExtra(type: BuildingId): BuildingModel | null {
       arm.rotation.z = -2.4;
       fig.add(arm);
       fig.add(mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.0, 6), gold, 0.45, 0.95, 0));
-      g.add(fig);
+      g.add(dyn(fig));
       animate = (t) => {
         fig.rotation.y = Math.sin(t * 0.2) * 0.2;
       };
