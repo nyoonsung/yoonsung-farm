@@ -2056,3 +2056,96 @@ img {
     padding: 0 10px;
   }
 }
+
+/* ---------- 창 접기 ---------- */
+#side {
+  transition:
+    transform 0.28s ease,
+    opacity 0.28s ease;
+  overflow: visible;
+}
+#side .tab-body {
+  overflow: auto;
+}
+#side.folded {
+  transform: translateX(calc(100% + 18px));
+  box-shadow: none;
+}
+.fold-handle {
+  position: absolute;
+  left: -40px;
+  top: 10px;
+  width: 36px;
+  height: 52px;
+  border: 3px solid var(--edge);
+  border-right: none;
+  border-radius: 14px 0 0 14px;
+  background: var(--cream);
+  color: var(--soft);
+  font-size: 14px;
+  box-shadow: -3px 4px 0 var(--edge-dark);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.fold-handle:hover {
+  color: var(--ink);
+}
+#side.folded .fold-handle .arrow {
+  display: inline-block;
+  transform: rotate(180deg);
+}
+.fold-badge {
+  position: absolute;
+  top: -8px;
+  left: -6px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--red);
+  color: #fff;
+  font: 400 12px/20px var(--display);
+}
+.fold-mini {
+  align-self: center;
+  width: 34px;
+  height: 34px;
+  border: 3px solid var(--edge);
+  border-radius: 50%;
+  background: var(--cream);
+  color: var(--soft);
+  font-size: 13px;
+  box-shadow: 0 3px 0 var(--edge-dark);
+  flex: none;
+}
+#toolbar.folded #picker,
+#toolbar.folded .tool:not(.on) {
+  display: none;
+}
+#toolbar.folded .fold-mini {
+  transform: rotate(180deg);
+}
+#toolbar.folded .harvest-all {
+  height: 70px;
+}
+#guide img {
+  pointer-events: auto;
+  cursor: pointer;
+}
+#guide.folded p {
+  display: none;
+}
+#guide.folded img {
+  width: 52px;
+  height: 52px;
+  opacity: 0.85;
+}
+#guide.folded::after {
+  content: '💬';
+  position: absolute;
+  left: 40px;
+  bottom: 38px;
+  font-size: 18px;
+  pointer-events: none;
+}

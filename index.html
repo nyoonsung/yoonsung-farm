@@ -87,6 +87,14 @@
     </div>
 
     <aside id="side" hidden>
+      <button
+        id="side-toggle"
+        class="fold-handle"
+        title="창 접기/펴기 (C: 모두 접기)"
+        aria-label="오른쪽 창 접기"
+      >
+        <span class="arrow">▶</span><span class="fold-badge" id="side-badge" hidden></span>
+      </button>
       <div class="tabs">
         <button data-tab="orders" class="on">
           주문 <span id="order-count" class="badge">0</span>
@@ -115,6 +123,14 @@
     <nav id="toolbar" hidden>
       <div id="picker"></div>
       <div class="tool-row">
+        <button
+          id="tools-toggle"
+          class="fold-mini"
+          title="도구 막대 접기/펴기"
+          aria-label="도구 막대 접기"
+        >
+          ▼
+        </button>
         <div id="tools"></div>
         <button
           id="harvest-all"
@@ -152,7 +168,10 @@
           <li><b>오른쪽 드래그</b> 회전 · <b>휠</b> 확대 · <b>WASD</b> 이동</li>
           <li><b>1~7</b> 도구 · <b>H</b> 모두 거두기 · <b>P</b> 일시정지</li>
           <li><b>Q/E</b> 회전 · <b>R</b> 카메라 초기화</li>
-          <li><b>V</b> 걷기 모드 · <b>Space</b> 칼 휘두르기 · <b>F</b> 상호작용</li>
+          <li>
+            <b>C</b> 창 모두 접기·펴기 · <b>V</b> 걷기 모드 · <b>Space</b> 칼 휘두르기 ·
+            <b>F</b> 상호작용
+          </li>
         </ul>
       </div>
       <p class="loading" id="loading">농장을 준비하는 중…</p>

@@ -545,6 +545,47 @@ function showBuilding(uid: number): void {
   panelUid = uid;
 }
 
+// ---------- 창 접기 ----------
+const FOLD_KEY = 'yoonsung-farm-fold';
+const fold = { side: innerWidth < 700, tools: false, guide: false };
+try {
+  Object.assign(fold, JSON.parse(localStorage.getItem(FOLD_KEY) ?? '{}'));
+} catch {
+  /* 기본값 */
+}
+function applyFold(): void {
+  $('side').classList.toggle('folded', fold.side);
+  $('toolbar').classList.toggle('folded', fold.tools);
+  $('guide').classList.toggle('folded', fold.guide);
+  $('side-toggle').title = fold.side
+    ? '오른쪽 창 펴기 (C: 모두 펴기)'
+    : '오른쪽 창 접기 (C: 모두 접기)';
+  try {
+    localStorage.setItem(FOLD_KEY, JSON.stringify(fold));
+  } catch {
+    /* 저장 불가 */
+  }
+}
+function setFold(k: keyof typeof fold): void {
+  fold[k] = !fold[k];
+  applyFold();
+}
+/** C: 하나라도 펴져 있으면 모두 접고, 다 접혀 있으면 모두 편다. */
+function toggleAllFold(): void {
+  const v = !(fold.side && fold.tools && fold.guide);
+  fold.side = fold.tools = fold.guide = v;
+  applyFold();
+  toast(v ? '창을 모두 접었어요 (C로 다시 펴기)' : '창을 모두 폈어요', 'info', undefined, 1400);
+}
+$('side-toggle').addEventListener('click', () => setFold('side'));
+$('tools-toggle').addEventListener('click', () => setFold('tools'));
+$('guide-face').addEventListener('click', () => setFold('guide'));
+// 탭을 누르면 접힌 창이 자동으로 펴진다
+$('side').addEventListener('click', (e) => {
+  if (fold.side && (e.target as HTMLElement).closest('.tabs')) setFold('side');
+});
+applyFold();
+
 // ---------- 까마귀 모드 · 걷기 모드 ----------
 const MODE_SVG = {
   crow: '<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="15" fill="#3a3f4a"/><path d="M6 18c4-1 6-5 10-5s7 3 10 2c-2 3-5 4-8 4l-2 4-2-4c-3 0-6 0-8-1z" fill="#111"/><circle cx="20" cy="14.5" r="1.2" fill="#fff"/><path d="M23 15l4 1-4 1z" fill="#f2a33a"/></svg>',
@@ -897,6 +938,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyH') harvestEverything();
   if (e.code === 'KeyR') farm.setMode(farm.mode);
   if (e.code === 'KeyV') toggleMode();
+  if (e.code === 'KeyC') toggleAllFold();
   if (e.code === 'Space' && farm.mode === 'walk') {
     e.preventDefault();
     heroStrike();
@@ -1613,6 +1655,14 @@ farm.renderer.setAnimationLoop(() => {
     renderPanels();
     renderRaid();
     updateWalk();
+    if (fold.side) {
+      const n = Number($('order-count').textContent) || 0;
+      const g = $('goal-count').hidden ? 0 : Number($('goal-count').textContent) || 0;
+      const badge = $('side-badge');
+      const ready = $('order-count').classList.contains('ready') || g > 0;
+      badge.textContent = ready ? '!' : String(n);
+      badge.hidden = !ready;
+    } else $('side-badge').hidden = true;
     const ready = G.readyCount(state);
     if (ready !== readyShown) {
       readyShown = ready;
