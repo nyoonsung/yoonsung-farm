@@ -76,39 +76,69 @@ test('로봇: 까마귀·벌레 처리, 꺼 두면 아무것도 안 함', () => 
   run(s2, off, 5);
   assert.equal(s2.tiles[9 * 20 + 9].crop.bug, true);
   const r = new Robot();
-  run(s, r, 8);
+  run(s, r, 30);
   assert.equal(s.tiles[9 * 20 + 9].crop.bug, false);
   assert.equal(s.crows.length, 0);
 });
 
-test('로봇: 빈 땅을 스스로 개간하고, 돈이 넉넉하면 옆 땅을 사서 넓힌다', () => {
+test('로봇: 빈 땅을 스스로 개간하고, 밭이 다 차고 돈이 넉넉하면 옆 땅을 사서 넓힌다', () => {
   const s = setup(10);
-  s.coins = 50000;
-  const owned = G.ownedCount(s);
+  s.coins = 500; // 심을 돈이 적으면 개간부터
   const r = new Robot();
-  run(s, r, 40);
-  const ownedTiles = s.tiles.filter((t) => t.owned && !t.building);
-  assert.ok(
-    ownedTiles.every((t) => t.soil),
-    '내 땅이 모두 밭이 됨',
-  );
-  assert.ok(G.ownedCount(s) > owned, '땅을 넓힘');
+  run(s, r, 120);
+  assert.ok(r.count.tilled > 10, `개간 ${r.count.tilled}칸`);
+
+  const full = setup(10);
+  full.coins = 50000;
+  full.tiles.forEach((t) => {
+    if (t.owned && !t.building) {
+      t.soil = true;
+      t.crop = { id: 'pumpkin', growth: 0.1, watered: true, bug: false, withered: false };
+    }
+  });
+  const owned = G.ownedCount(full);
+  run(full, new Robot(), 10);
+  assert.ok(G.ownedCount(full) > owned, '옆 땅을 삼');
 });
 
 import { runOffline } from '../src/robot.ts';
 
-test('자리 비운 동안: 1시간 동안 로봇이 한 일을 빠르게 계산', async () => {
+test('자리 비운 동안: 사람 속도의 50%로, 12시간도 빠르게 계산', async () => {
   const s = setup(8);
   s.army.nextRaidAt = 0; // 해적도 온다
   const r = new Robot();
   const t0 = performance.now();
   const rep = await runOffline(s, r, 3600);
   const ms = performance.now() - t0;
-  assert.ok(ms < 8000, `계산 시간 ${Math.round(ms)}ms`);
-  assert.ok(rep.harvested > 50, `수확 ${rep.harvested}`);
-  assert.ok(rep.planted > 50);
+  assert.ok(ms < 4000, `계산 시간 ${Math.round(ms)}ms`);
+  // 0.4초에 한 칸 × 50% → 1시간에 최대 4,500번 일한다
+  const work = rep.harvested + rep.planted;
+  assert.ok(work > 150 && work < 4500, `일한 양 ${work}`);
   assert.ok(rep.orders > 0);
-  assert.ok(rep.coins > 0 || rep.plots > 0);
   assert.ok(rep.raidsWon + rep.raidsLost > 0, '해적 침략도 지나감');
   console.log('    1시간 결과', JSON.stringify(rep), `${Math.round(ms)}ms`);
+
+  const day = setup(8);
+  const t1 = performance.now();
+  const rep12 = await runOffline(day, new Robot(), 12 * 3600);
+  console.log('    12시간 결과', JSON.stringify(rep12), `${Math.round(performance.now() - t1)}ms`);
+  assert.ok(performance.now() - t1 < 60000);
+});
+
+test('자리 비운 동안 효율은 화면에서 일하는 양의 50% 안팎', async () => {
+  const a = setup(10);
+  const b = structuredClone(a);
+  const live = new Robot();
+  run(a, live, 600);
+  const off = new Robot();
+  await runOffline(b, off, 600);
+  const ratio = off.count.actions / live.count.actions;
+  console.log(
+    '    10분 일한 양: 화면',
+    live.count.actions,
+    '/ 자리 비움',
+    off.count.actions,
+    `(${ratio.toFixed(2)})`,
+  );
+  assert.ok(ratio > 0.38 && ratio < 0.62, `비율 ${ratio}`);
 });

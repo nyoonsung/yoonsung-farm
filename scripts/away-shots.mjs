@@ -1,5 +1,5 @@
 // 로봇 "자리 비운 동안" 점검 (빈 로컬 서버: npx wrangler dev --port 8799 --persist-to /tmp/새폴더)
-// 첫 계정 가입 → 로봇이 빠르게 개간·농사 → 3시간 전에 나간 것처럼 꾸미고 다시 들어오기 → 결과 창.
+// 첫 계정 가입 → 로봇이 스스로 개간·농사 → 3시간 전에 나간 것처럼 꾸미고 다시 들어오기 → 결과 창.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 
@@ -34,17 +34,18 @@ await p.evaluate(() => {
   s.coins = 2000;
   document.getElementById('side').classList.add('folded');
 });
-// 로봇이 스스로 빈 땅을 개간
+// 로봇이 스스로 빈 땅을 개간 (사람 속도라 몇 칸만 확인)
+const soil0 = await p.evaluate(() => window.__farm.state.tiles.filter((t) => t.soil).length);
 await p.waitForFunction(
-  () => window.__farm.state.tiles.filter((t) => t.owned && !t.building && !t.soil).length === 0,
-  null,
+  (n) => window.__farm.state.tiles.filter((t) => t.soil).length >= n + 3,
+  soil0,
   {
-    timeout: 60000,
+    timeout: 180000,
   },
 );
 await p.waitForTimeout(1200);
 await p.screenshot({ path: 'qa-output/w1-robot-tilled.png' });
-ok('로봇이 내 땅을 전부 개간');
+ok('로봇이 스스로 땅을 개간');
 // 3시간 전에 나간 것처럼
 const before = await p.evaluate(() => ({
   level: window.__farm.state.level,

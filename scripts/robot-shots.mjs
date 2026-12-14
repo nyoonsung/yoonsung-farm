@@ -105,7 +105,15 @@ await A.screenshot({ path: 'qa-output/r2-robot-defense.png' });
 ok('로봇이 레이저로 해적을 물리침');
 
 // 5) 로봇 끄기
-await A.keyboard.press('Escape');
+// 레벨업·침략 결과 창이 떠 있으면 모두 닫는다
+await A.evaluate(() => {
+  window.__farm.state.army.raid = null;
+  window.__farm.state.army.units = [];
+});
+for (let i = 0; i < 6 && (await A.$eval('#modal', (m) => !m.hidden)); i++) {
+  await A.keyboard.press('Escape');
+  await A.waitForTimeout(300);
+}
 await A.click('#robot-btn');
 assert.equal(await A.evaluate(() => window.__farm.robot.enabled), false);
 ok('로봇 버튼으로 끄기');

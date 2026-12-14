@@ -31,7 +31,13 @@ import * as G from './game.ts';
 import * as M from './military.ts';
 import * as F from './fun.ts';
 import { Sound } from './sound.ts';
-import { Robot, runOffline, type OfflineReport } from './robot.ts';
+import {
+  MAX_AWAY_SECONDS,
+  OFFLINE_EFFICIENCY,
+  Robot,
+  runOffline,
+  type OfflineReport,
+} from './robot.ts';
 import { renderIcons } from './icons.ts';
 import type { ToolKind } from './models.ts';
 import { Online } from './online.ts';
@@ -211,7 +217,7 @@ let robotGreeted = false;
 
 // ---------- 자리 비운 동안 로봇이 한 일 ----------
 const SEEN_KEY = 'yoonsung-farm-robot-seen';
-const MAX_AWAY = 24 * 3600; // 최대 24시간까지 계산
+const MAX_AWAY = MAX_AWAY_SECONDS; // 최대 12시간까지 계산
 let catchingUp = false;
 let lastWall = Date.now();
 let seenSaveAt = 0;
@@ -269,7 +275,7 @@ async function catchUp(seconds: number): Promise<void> {
   const r = report;
   openModal(
     `<div class="hero sicon">🤖</div><h2>다녀오셨어요!</h2>
-     <p>${fmtAway(sec)} 동안 로봇이 농장을 돌봤어요${seconds > MAX_AWAY ? ' (최대 24시간까지 계산해요)' : ''}.</p>
+     <p>${fmtAway(sec)} 동안 로봇이 농장을 돌봤어요 (내가 있을 때의 ${Math.round(OFFLINE_EFFICIENCY * 100)}% 속도${seconds > MAX_AWAY ? `, 최대 ${MAX_AWAY / 3600}시간까지` : ''}).</p>
      <div class="stats away">
        <div><b>${fmt(r.harvested)}</b><span>수확</span></div>
        <div><b>${fmt(r.planted)}</b><span>씨앗 심기</span></div>

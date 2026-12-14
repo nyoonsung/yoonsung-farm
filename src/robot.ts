@@ -1,10 +1,11 @@
-// 자동 농사 로봇: 거의 모든 일을 스스로, 아주 빠르게.
+// 자동 농사 로봇: 거의 모든 일을 스스로, 사람과 같은 속도로.
 // - 주문·화물선·축제에 필요한 작물을 골라 심고, 물·비료 주고, 거두고, 납품하고, 남는 건 판다
 // - 빈 땅을 갈아 밭으로 만들고(개간), 돈이 넉넉하면 옆 땅을 사서 넓히고, 창고도 늘린다
 // - 까마귀·벌레·시든 작물을 처리하고, 건물 생산품을 거두고, 업적 보상을 받는다
 // - 해적이 오면 레이저로 수비한다
-// 화면에선 농장 위를 날듯이 달리며 3×3칸씩 한 번에 일하고,
-// 자리를 비운 동안(창을 닫거나 다른 탭에 있을 때)의 일은 돌아왔을 때 runOffline으로 한꺼번에 처리한다.
+// 화면에선 걷기 모드 주인공과 같은 속도로 걸어 다니며 한 칸씩 일하고,
+// 자리를 비운 동안(창을 닫거나 다른 탭에 있을 때)의 일은 돌아왔을 때 runOffline으로 한꺼번에 처리한다
+// (화면에서 일하는 양의 50%, 최대 12시간).
 
 import {
   CROP_ORDER,
@@ -53,9 +54,19 @@ export interface OfflineReport {
   raidsLost: number;
 }
 
-const SPEED = 28;
-const LASER_RANGE = 6;
-const AREA = 1; // 한 번에 주변 1칸까지 = 3×3칸
+/** 걷는 속도 (걷기 모드 주인공과 같음) */
+const SPEED = 5.5;
+const LASER_RANGE = 5;
+/** 한 칸 일하는 데 걸리는 시간 (사람이 한 번 클릭하는 정도) */
+export const WORK_TIME = 0.4;
+/** 레이저 한 발 쏘는 간격 */
+const SHOT_TIME = 0.5;
+/** 자리 비운 동안의 효율 */
+export const OFFLINE_EFFICIENCY = 0.5;
+export const MAX_AWAY_SECONDS = 12 * 3600;
+/** 화면에선 걷는 동안 다음 일 준비를 겹쳐 하므로, 자리 비운 계산을 화면과 맞추는 보정값 (시험으로 맞춤) */
+const OFFLINE_CALIBRATION = 0.47;
+const AREA = 0; // 한 번에 한 칸
 const KEEP_COINS = 300; // 땅·창고 살 때 남겨 둘 돈
 const tileWorld = (x: number, z: number) => ({
   x: (x - GRID / 2 + 0.5) * TILE,
@@ -80,10 +91,11 @@ export class Robot {
   enabled = true;
   doing = '쉬는 중';
   /** 지금까지 한 일 수 */
-  count = { planted: 0, tilled: 0 };
+  count = { planted: 0, tilled: 0, actions: 0 };
   private cd = 0;
   private sellCd = 0;
   private choresCd = 0;
+  private budget = 0;
   private plan: CropId[] = [];
   private planAt = -1;
 
@@ -222,7 +234,7 @@ export class Robot {
     );
   }
 
-  /** 우선순위: 수비 → 까마귀·벌레 → 수확 → 납품 → 치우기·거두기 → 심기 → 물·비료 → 개간 → 잡무 → 팔기. */
+  /** 우선순위: 수비 → 까마귀·벌레 → 수확 → 납품 → 치우기·거두기 → 심기 → 개간 → 물·비료 → 잡무 → 팔기. */
   pick(s: G.GameState): RobotTask {
     if (s.army.raid?.phase === 'fight') {
       let best: G.Unit | null = null;
@@ -242,7 +254,7 @@ export class Robot {
       if (p) return { kind: 'tile', act, ...p };
     }
     if (this.canDeliver(s)) return { kind: 'deliver' };
-    for (const act of ['clear', 'collect', 'plant', 'water', 'fert', 'till'] as RobotAct[]) {
+    for (const act of ['clear', 'collect', 'plant', 'till', 'water', 'fert'] as RobotAct[]) {
       const p = this.nearest(s, act);
       if (p) return { kind: 'tile', act, ...p };
     }
@@ -266,11 +278,12 @@ export class Robot {
         if (!t?.owned || !this.needs(s, act, t, x, z)) continue;
         const r = this.doAct(s, act, x, z);
         if (r.ok) {
+          this.count.actions++;
           events.push(...r.events);
           tiles.push({ x, z });
         }
       }
-    return { events, tiles, said: tiles.length ? `${SAID[act]} ×${tiles.length}` : undefined };
+    return { events, tiles, said: tiles.length ? SAID[act] : undefined };
   }
 
   private deliver(s: G.GameState): G.GameEvent[] {
@@ -356,8 +369,9 @@ export class Robot {
     return { events, said: events.length ? '남는 물건 팔기' : undefined };
   }
 
+  /** 레이저 한 발의 힘: 주인공 칼보다 약하다 (성벽·망루·병사가 여전히 필요). */
   private attackPower(s: G.GameState): number {
-    return 14 + s.level * 0.9;
+    return 10 + s.level * 0.6;
   }
 
   private targetOf(
@@ -412,7 +426,7 @@ export class Robot {
     const dz = tg.z - this.z;
     const d = Math.hypot(dx, dz);
     if (d > tg.reach) {
-      const k = Math.min(1, (SPEED * (urgent ? 1.3 : 1) * dt) / d);
+      const k = Math.min(1, (SPEED * (urgent ? 1.5 : 1) * dt) / d);
       this.x += dx * k;
       this.z += dz * k;
       if (task.kind === 'attack') this.doing = '해적에게 출동!';
@@ -425,7 +439,7 @@ export class Robot {
       return null;
     }
     if (this.cd > 0) return null;
-    this.cd = task.kind === 'attack' ? 0.16 : 0.05;
+    this.cd = task.kind === 'attack' ? SHOT_TIME : WORK_TIME;
     let step: RobotStep;
     switch (task.kind) {
       case 'attack': {
@@ -459,41 +473,53 @@ export class Robot {
 
   // ---------- 자리 비운 동안 ----------
 
-  /** 할 수 있는 모든 일을 한 번에 (움직임 없이). 자리 비운 동안 계산용. */
+  /**
+   * 자리 비운 동안 계산용: 움직임 없이, 화면에서 dt초 동안 할 수 있는 일의 절반(50%)만큼 한다.
+   * 일하는 순서는 화면에서와 같다 (수비 → 까마귀·벌레 → 수확 → 납품 → … → 팔기).
+   */
   workAll(s: G.GameState, dt: number): G.GameEvent[] {
     const events: G.GameEvent[] = [];
     this.sellCd -= dt;
     this.choresCd -= dt;
-    if (s.army.raid?.phase === 'fight') {
-      // 화면에서처럼 레이저를 쉬지 않고 쏜다 (초당 약 6발)
-      const shots = Math.max(1, Math.round(dt * 6));
-      for (let i = 0; i < shots; i++) {
-        const u = s.army.units.find((q) => q.side === 'pirate' && q.hp > 0);
-        if (!u) break;
-        events.push(...M.heroAttack(s, u.x, u.z, this.attackPower(s), 1.5));
+    const fighting = s.army.raid?.phase === 'fight';
+    this.budget +=
+      (dt / (fighting ? SHOT_TIME : WORK_TIME)) * OFFLINE_EFFICIENCY * OFFLINE_CALIBRATION;
+    // 한 번에 너무 많이 쌓이지 않게 (일이 없던 시간을 몰아서 쓰지 않는다)
+    this.budget = Math.min(this.budget, 20);
+    while (this.budget >= 1) {
+      const task = this.pick(s);
+      if (task.kind === 'idle') {
+        this.budget = 0;
+        break;
       }
-    }
-    for (const act of ['shoo', 'bug', 'harvest', 'clear', 'collect'] as RobotAct[])
-      events.push(...this.everywhere(s, act));
-    events.push(...this.deliver(s));
-    for (const act of ['plant', 'water', 'fert', 'till', 'plant'] as RobotAct[])
-      events.push(...this.everywhere(s, act));
-    if (this.choresCd <= 0) events.push(...this.chores(s).events);
-    if (this.sellCd <= 0 && G.storageFree(s) < s.storageCap * 0.25)
-      events.push(...this.sell(s).events);
-    return events;
-  }
-
-  private everywhere(s: G.GameState, act: RobotAct): G.GameEvent[] {
-    const events: G.GameEvent[] = [];
-    for (let i = 0; i < s.tiles.length; i++) {
-      const t = s.tiles[i];
-      if (!t.owned) continue;
-      const x = i % GRID;
-      const z = Math.floor(i / GRID);
-      if (!this.needs(s, act, t, x, z)) continue;
-      const r = this.doAct(s, act, x, z);
-      if (r.ok) events.push(...r.events);
+      this.budget -= 1;
+      switch (task.kind) {
+        case 'attack': {
+          const u = s.army.units.find((q) => q.id === task.id && q.hp > 0);
+          if (u) events.push(...M.heroAttack(s, u.x, u.z, this.attackPower(s), 1.5));
+          break;
+        }
+        case 'tile': {
+          // 걸어가는 시간도 일하는 시간으로 친다
+          const w = tileWorld(task.x, task.z);
+          this.budget -= Math.hypot(w.x - this.x, w.z - this.z) / SPEED / WORK_TIME;
+          this.x = w.x;
+          this.z = w.z;
+          events.push(...this.areaWork(s, task.act, task.x, task.z).events);
+          break;
+        }
+        case 'deliver':
+          events.push(...this.deliver(s));
+          break;
+        case 'chores':
+          events.push(...this.chores(s).events);
+          break;
+        case 'sell':
+          events.push(...this.sell(s).events);
+          break;
+      }
+      // 싸우는 중엔 한 걸음에 한 가지만 (예산 단위가 다르므로)
+      if ((s.army.raid?.phase === 'fight') !== fighting) break;
     }
     return events;
   }
