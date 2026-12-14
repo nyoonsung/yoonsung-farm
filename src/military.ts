@@ -81,6 +81,8 @@ export function defensePower(s: GameState): number {
   return Math.round(p);
 }
 
+export const isBossWave = (wave: number) => wave % 3 === 0;
+
 export function raidStrength(
   wave: number,
   level: number,
@@ -204,6 +206,24 @@ function land(s: GameState, events: GameEvent[]): void {
       pz: 0,
     });
   }
+  // 3차 침략마다 해적 선장이 함께 온다
+  if (isBossWave(r.wave)) {
+    a.units.push({
+      id: a.nextId++,
+      side: 'pirate',
+      x: r.lx,
+      z: r.lz,
+      hp: st.hp * 5,
+      max: st.hp * 5,
+      atk: st.atk * 2,
+      cd: 1,
+      state: 'walk',
+      loot: 0,
+      px: 0,
+      pz: 0,
+      boss: true,
+    });
+  }
   // 병사는 해적이 오는 쪽 땅 가장자리에 줄지어 선다
   const box = ownedBox(s);
   const n = soldierCount(s);
@@ -228,8 +248,8 @@ function land(s: GameState, events: GameEvent[]): void {
     });
   }
   r.phase = 'fight';
-  r.total = st.count;
-  events.push({ type: 'raidstart', count: st.count });
+  r.total = st.count + (isBossWave(r.wave) ? 1 : 0);
+  events.push({ type: 'raidstart', count: r.total });
 }
 
 function damage(s: GameState, u: Unit, n: number, events: GameEvent[]): void {
@@ -355,7 +375,7 @@ export function tickArmy(s: GameState, dt: number): GameEvent[] {
     }
     const edge = clampToBox(box, u.x, u.z);
     const inside = edge.x === u.x && edge.z === u.z;
-    if (!inside && stepToward(u, edge.x, edge.z, PIRATE_SPEED, dt) > 0.5) {
+    if (!inside && stepToward(u, edge.x, edge.z, PIRATE_SPEED * (u.boss ? 0.75 : 1), dt) > 0.5) {
       u.state = 'walk';
       continue;
     }

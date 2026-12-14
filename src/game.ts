@@ -126,6 +126,8 @@ export interface Unit {
   /** 병사가 지키는 자리 */
   px: number;
   pz: number;
+  /** 해적 선장 (3차 침략마다) */
+  boss?: boolean;
 }
 export interface Raid {
   phase: 'coming' | 'fight';
@@ -157,9 +159,29 @@ export const newArmy = (): Army => ({
   cds: {},
 });
 
+// ---------- 돌발 이벤트 ----------
+export type FunKind = 'butterfly' | 'merchant' | 'rainbow' | 'stars';
+export interface FunEvent {
+  type: FunKind;
+  start: number;
+  end: number;
+  item?: ItemId;
+  seed: number;
+  caught: boolean;
+  got: number;
+}
+export interface Fun {
+  nextAt: number;
+  active: FunEvent | null;
+  stars: { x: number; z: number; until: number }[];
+  starTimer: number;
+}
+export const newFun = (): Fun => ({ nextAt: 0, active: null, stars: [], starTimer: 0 });
+
 export interface GameState {
   version: 2;
   army: Army;
+  fun: Fun;
   coins: number;
   xp: number;
   level: number;
@@ -224,7 +246,12 @@ export type GameEvent =
   | { type: 'unitdown'; side: 'pirate' | 'soldier'; x: number; z: number; loot: number }
   | { type: 'loot'; x: number; z: number; amount: number }
   | { type: 'wallhit'; x: number; z: number }
-  | { type: 'herohit'; x: number; z: number; count: number };
+  | { type: 'herohit'; x: number; z: number; count: number }
+  | { type: 'funstart'; kind: FunKind; item?: ItemId }
+  | { type: 'funend'; kind: FunKind; got: number }
+  | { type: 'funcatch'; kind: FunKind; x: number; z: number; coins: number }
+  | { type: 'starfall'; x: number; z: number }
+  | { type: 'combo'; n: number; coins: number };
 
 export type Result = { ok: true; events: GameEvent[] } | { ok: false; reason: string };
 
@@ -300,6 +327,7 @@ export function newGame(seed = Date.now() >>> 0): GameState {
   const s: GameState = {
     version: 2,
     army: newArmy(),
+    fun: newFun(),
     coins: START_COINS,
     xp: 0,
     level: 1,
@@ -562,6 +590,16 @@ export function harvest(s: GameState, x: number, z: number): Result {
 }
 
 /** 수확 가능한 작물 수 + 거둘 것이 있는 건물 수. */
+/** 연속 수확 콤보 보너스: 5콤보마다 코인·경험치. */
+export function comboBonus(s: GameState, n: number): GameEvent[] {
+  if (n < 5 || n % 5 !== 0) return [];
+  const coins = Math.round(n * 2 + s.level);
+  const events: GameEvent[] = [{ type: 'combo', n, coins }];
+  addCoins(s, coins, events);
+  addXp(s, n, events);
+  return events;
+}
+
 export function readyCount(s: GameState): number {
   let n = 0;
   for (const t of s.tiles) if (t.crop && !t.crop.withered && !t.crop.bug && t.crop.growth >= 1) n++;
@@ -775,6 +813,7 @@ export const getMarketBonus = () => marketBonus;
 
 export function price(s: GameState, item: ItemId, extra = 0): number {
   let p = ITEMS[item].price * s.priceMult[item] * (1 + marketBonus);
+  if (s.fun.active?.type === 'merchant' && s.fun.active.item === item) p *= 2;
   if (item === s.hot) p *= 1.7;
   if (item === s.glut) p *= 0.6;
   const def = CROPS[item as CropId];
@@ -1100,6 +1139,7 @@ export function tick(s: GameState, dt: number): GameEvent[] {
     } else k *= 1.1;
     if (t.fert) k *= 1.25;
     if (bee?.[i]) k *= 1.15;
+    if (s.fun.active?.type === 'rainbow') k *= 2;
     c.growth = Math.min(1, c.growth + (dt / def.growTime) * k);
   }
 
@@ -1291,6 +1331,7 @@ export function deserialize(json: string): GameState | null {
     }
     s.stats = { ...emptyStats(), ...s.stats };
     s.army = { ...newArmy(), ...s.army };
+    s.fun = { ...newFun(), ...s.fun };
     return s;
   } catch {
     return null;

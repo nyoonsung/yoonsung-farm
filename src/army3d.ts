@@ -224,7 +224,7 @@ export function createMilitaryBuilding(type: BuildingId): BuildingModel | null {
 }
 
 // ==================== 사람 ====================
-export type CharacterKind = 'hero' | 'pirate' | 'soldier' | 'villager';
+export type CharacterKind = 'hero' | 'pirate' | 'captain' | 'soldier' | 'villager';
 export interface Character {
   group: THREE.Group;
   /** 걷는 속도(0~1)와 시간으로 팔다리를 흔든다. swing: 0~1 공격 동작. */
@@ -240,13 +240,15 @@ const STYLES = [
   { skin: 0xf6d2b5, hair: 0x8a4b2a, top: 0xd8434a, pants: 0x4a3a5a, hat: null },
 ];
 
-export function createCharacter(kind: CharacterKind, style = 4): Character {
+export function createCharacter(kindIn: CharacterKind, style = 4): Character {
+  const captain = kindIn === 'captain';
+  const kind: CharacterKind = captain ? 'pirate' : kindIn;
   const st = { ...STYLES[style % STYLES.length] };
   if (kind === 'pirate')
     Object.assign(st, {
       skin: 0xe0a882,
       hair: 0x1f1a17,
-      top: 0xf3efe6,
+      top: captain ? 0x9b1f2a : 0xf3efe6,
       pants: 0x2a2f45,
       hat: null,
     });
@@ -266,7 +268,7 @@ export function createCharacter(kind: CharacterKind, style = 4): Character {
   const torso = new THREE.Group();
   torso.position.y = 0.5;
   torso.add(mesh(new THREE.CapsuleGeometry(0.24, 0.3, 4, 12), mat(st.top, soft), 0, 0.3, 0));
-  if (kind === 'pirate')
+  if (kind === 'pirate' && !captain)
     for (const y of [0.18, 0.32, 0.46])
       torso.add(
         mesh(new THREE.TorusGeometry(0.245, 0.03, 4, 16), mat(0x2a3f7a), 0, y, 0).rotateX(
@@ -354,7 +356,38 @@ export function createCharacter(kind: CharacterKind, style = 4): Character {
       0.285,
     ).rotateZ(Math.PI),
   );
-  if (kind === 'pirate') {
+  if (captain) {
+    // 선장: 금테 두른 삼각 모자 + 덥수룩한 수염 + 금 띠
+    const hat = new THREE.Group();
+    hat.position.y = 0.26;
+    hat.add(mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.06, 3), mat(0x1c1a1f), 0, 0, 0));
+    hat.add(mesh(new THREE.CylinderGeometry(0.47, 0.47, 0.02, 3), mat(0xd9b04a), 0, 0.03, 0));
+    hat.add(mesh(new THREE.CylinderGeometry(0.22, 0.27, 0.28, 12), mat(0x1c1a1f), 0, 0.15, 0));
+    hat.add(mesh(new THREE.CircleGeometry(0.07, 10), mat(0xf3efe6), 0, 0.15, 0.25));
+    hat.rotation.y = Math.PI / 6;
+    head.add(hat);
+    head.add(
+      mesh(
+        new THREE.SphereGeometry(0.24, 12, 8, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
+        mat(0x1f1a17, soft),
+        0,
+        -0.02,
+        0.08,
+      ),
+    );
+    head.add(
+      mesh(
+        new THREE.CylinderGeometry(0.06, 0.06, 0.02, 10),
+        mat(0x111111),
+        0.1,
+        0.03,
+        0.29,
+      ).rotateX(Math.PI / 2),
+    );
+    torso.add(
+      mesh(new THREE.BoxGeometry(0.52, 0.06, 0.05), mat(0xd9b04a), 0, 0.42, 0.22).rotateZ(0.5),
+    );
+  } else if (kind === 'pirate') {
     head.add(
       mesh(
         new THREE.SphereGeometry(0.322, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.38),
@@ -513,4 +546,58 @@ export function createStall(color: number, goods: number[]): THREE.Group {
   });
   g.add(mesh(new THREE.BoxGeometry(0.5, 0.35, 0.4), mat(0xc9a06a), 1.4, 0.18, 0.5));
   return g;
+}
+
+// ==================== 돌발 이벤트 ====================
+/** 반짝이는 황금 나비. wings를 퍼덕인다. */
+export function createGoldenButterfly(): { group: THREE.Group; wings: THREE.Mesh[] } {
+  const g = new THREE.Group();
+  const gold = new THREE.MeshStandardMaterial({
+    color: 0xffd34d,
+    emissive: 0xffb300,
+    emissiveIntensity: 1.2,
+    metalness: 0.4,
+    roughness: 0.3,
+    side: THREE.DoubleSide,
+  });
+  const wingGeo = new THREE.CircleGeometry(0.35, 12);
+  wingGeo.scale(1, 1.3, 1);
+  wingGeo.translate(0.32, 0.1, 0);
+  wingGeo.rotateX(-Math.PI / 2);
+  const wings = [new THREE.Mesh(wingGeo, gold), new THREE.Mesh(wingGeo, gold)];
+  wings[1].scale.x = -1;
+  g.add(...wings);
+  g.add(
+    mesh(new THREE.CapsuleGeometry(0.05, 0.35, 3, 6), mat(0x5a3a10), 0, 0, 0).rotateX(Math.PI / 2),
+  );
+  return { group: g, wings };
+}
+
+/** 무지개 반원. */
+export function createRainbow(): THREE.Mesh {
+  const colors = [0xff5a5a, 0xffa53d, 0xffe14d, 0x6fdc5a, 0x4fb3ff, 0x6b6bff, 0xb36bff];
+  const geo = new THREE.TorusGeometry(40, 2.2, 8, 64, Math.PI);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const col = new Float32Array(pos.count * 3);
+  const c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const r = Math.hypot(pos.getX(i), pos.getY(i));
+    const k = Math.min(6, Math.max(0, Math.floor(((r - 37.8) / 4.4) * 7)));
+    c.setHex(colors[6 - k]);
+    col.set([c.r, c.g, c.b], i * 3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const m = new THREE.Mesh(
+    geo,
+    new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      fog: false,
+    }),
+  );
+  m.scale.z = 0.15;
+  m.renderOrder = 3;
+  return m;
 }

@@ -29,6 +29,8 @@ import {
 } from './data.ts';
 import * as G from './game.ts';
 import * as M from './military.ts';
+import * as F from './fun.ts';
+import { Sound } from './sound.ts';
 import { renderIcons } from './icons.ts';
 import type { ToolKind } from './models.ts';
 import { Online } from './online.ts';
@@ -123,6 +125,35 @@ let saveTimer = 0;
 let panelUid: number | null = null;
 
 const farm = new FarmScene($('world'), icons);
+const sound = new Sound();
+// 브라우저는 사용자가 한 번 누른 뒤에야 소리를 낼 수 있다
+const unlockSound = () => sound.unlock();
+window.addEventListener('pointerdown', unlockSound);
+window.addEventListener('keydown', unlockSound);
+
+// 연속 수확 콤보
+let combo = 0;
+let lastHarvestAt = 0;
+let comboTimer = 0;
+let comboPaused = false;
+function bumpCombo(): void {
+  if (comboPaused) return;
+  const t = performance.now();
+  combo = t - lastHarvestAt < 1800 ? combo + 1 : 1;
+  lastHarvestAt = t;
+  comboTimer = 1.8;
+  if (combo >= 3) {
+    const el = $('combo');
+    el.innerHTML = `<b>${combo}</b><span>콤보!</span>`;
+    el.hidden = false;
+    el.classList.remove('bump');
+    void el.offsetWidth;
+    el.classList.add('bump');
+    el.classList.toggle('hot', combo >= 10);
+  }
+  const bonus = G.comboBonus(state, combo);
+  if (bonus.length) handleEvents(bonus);
+}
 function worldToScreen(x: number, z: number, h = 1.6): { x: number; y: number } {
   const v = new THREE.Vector3(x, h, z).project(farm.camera);
   const r = farm.renderer.domElement.getBoundingClientRect();
@@ -189,6 +220,8 @@ function handleEvents(
   for (const e of events) {
     switch (e.type) {
       case 'harvest': {
+        sound.play('pop', Math.min(2.2, 1 + combo * 0.06));
+        bumpCombo();
         const p = farm.toScreen(e.x, e.z, 1.3);
         const stars = e.stars > 1 ? `<span class="stars">${'★'.repeat(e.stars)}</span>` : '';
         floatAt(p.x, p.y, `${itemIco(e.item)}+${e.qty}${stars}`);
@@ -211,6 +244,7 @@ function handleEvents(
         break;
       }
       case 'coins': {
+        sound.play('coin');
         const coinEl = document.querySelector<HTMLElement>('.coins') as HTMLElement;
         const start =
           from ?? (at ? farm.toScreen(at.x, at.z, 1) : { x: innerWidth / 2, y: innerHeight / 2 });
@@ -225,6 +259,8 @@ function handleEvents(
         break;
       }
       case 'levelup':
+        sound.play('level');
+        farm.shake(0.35);
         showLevelUp(e.level);
         break;
       case 'neworder':
@@ -286,6 +322,7 @@ function handleEvents(
         toast(`축제 대성공! +${fmt(e.reward)} 코인`, 'good', icons.star, 3000);
         break;
       case 'raidwarn':
+        sound.play('horn');
         farm.focusOn(Math.cos(e.angle) * 22, Math.sin(e.angle) * 22);
         toast(
           `🏴 해적선이 나타났어요! ${M.RAID_WARN}초 뒤 상륙해요 — 성벽·망루로 막아요`,
@@ -295,6 +332,14 @@ function handleEvents(
         );
         break;
       case 'raidstart':
+        farm.shake(0.3);
+        if (state.army.units.some((u) => u.boss))
+          toast(
+            '☠ 해적 선장이 나타났어요! 체력이 아주 높아요 — 다 같이 공격!',
+            'bad',
+            undefined,
+            3500,
+          );
         toast(
           `해적 ${e.count}명 상륙! ${farm.mode === 'walk' ? 'Space로 칼을 휘둘러요' : '해적을 클릭해 까마귀로 쪼거나 V로 직접 싸워요'}`,
           'bad',
@@ -303,6 +348,7 @@ function handleEvents(
         );
         break;
       case 'raidend':
+        sound.play(e.won ? 'win' : 'lose');
         if (e.won) confetti();
         openModal(
           `<div class="hero sicon">${e.won ? '🏰' : '🏴'}</div><h2>${e.won ? '영지를 지켜 냈어요!' : '해적이 물러갔어요'}</h2>
@@ -313,9 +359,12 @@ function handleEvents(
         );
         break;
       case 'arrow':
+        sound.play(e.cannon ? 'cannon' : 'arrow');
+        if (e.cannon) farm.shake(0.25);
         farm.effectShot(e.fx, e.fz, e.tx, e.tz, e.cannon);
         break;
       case 'unitdown': {
+        sound.play('hit', 0.8);
         farm.effectDown(e.x, e.z, e.side);
         if (e.side === 'soldier') toast('병사 한 명이 쓰러졌어요', 'bad', undefined, 1800);
         if (e.loot > 0) {
@@ -325,6 +374,7 @@ function handleEvents(
         break;
       }
       case 'loot': {
+        sound.play('bad');
         const p = worldToScreen(e.x, e.z);
         floatAt(p.x, p.y, `${ico(icons.coin)}-${fmt(e.amount)}`);
         toast(
@@ -339,8 +389,49 @@ function handleEvents(
         farm.effectHit(e.x, e.z);
         break;
       case 'herohit': {
+        sound.play('hit');
+        farm.shake(0.12);
         const p = worldToScreen(e.x, e.z);
         floatAt(p.x, p.y, e.count > 1 ? `명중 ×${e.count}!` : '명중!');
+        break;
+      }
+      case 'funstart': {
+        sound.play('event');
+        const msg: Record<G.FunKind, string> = {
+          butterfly: '✨ 황금 나비가 날아왔어요! 클릭해서 잡으면 코인을 줘요',
+          merchant: `🛒 떠돌이 상인이 왔어요! ${e.item ? ITEMS[e.item].name : ''}을(를) 2배 값에 사요`,
+          rainbow: '🌈 풍년 무지개! 잠깐 동안 작물이 2배 빨리 자라요',
+          stars: '🌠 유성우! 농장에 떨어진 별을 클릭해 주워요',
+        };
+        toast(msg[e.kind], 'good', undefined, 3600);
+        if (e.kind === 'merchant') resetSigs();
+        break;
+      }
+      case 'funend':
+        if (e.kind === 'merchant') resetSigs();
+        if (e.got > 0)
+          toast(
+            `${F.FUN_NAME[e.kind]} 끝! 모두 ${fmt(e.got)}코인 얻었어요`,
+            'good',
+            icons.coin,
+            2400,
+          );
+        else if (e.kind === 'butterfly')
+          toast('황금 나비가 날아가 버렸어요…', 'info', undefined, 2000);
+        break;
+      case 'funcatch': {
+        sound.play('event');
+        farm.effectCatch(e.x, e.z, e.kind === 'butterfly' ? 2 : 0.8);
+        const p = worldToScreen(e.x, e.z, e.kind === 'butterfly' ? 2.2 : 1);
+        floatAt(p.x, p.y, e.kind === 'butterfly' ? '잡았다! ✨' : '⭐ 별 조각!');
+        break;
+      }
+      case 'starfall':
+        sound.play('click', 1.5);
+        break;
+      case 'combo': {
+        const p = { x: innerWidth / 2, y: innerHeight * 0.62 };
+        floatAt(p.x, p.y, `${e.n}콤보 보너스! ${ico(icons.coin)}+${fmt(e.coins)}`);
         break;
       }
       case 'discover':
@@ -614,6 +705,7 @@ $('mode-btn').addEventListener('click', toggleMode);
 function heroStrike(): void {
   const at = farm.heroSwing();
   if (!at) return;
+  sound.play('sword');
   handleEvents(M.heroAttack(state, at.x, at.z, M.heroPower(state), 1.6));
 }
 
@@ -674,6 +766,25 @@ function updateWalk(): void {
   hint.hidden = !text;
 }
 
+function renderFun(): void {
+  const a = state.fun.active;
+  const el = $('funbar');
+  if (!a || state.army.raid) {
+    el.hidden = true;
+    return;
+  }
+  const left = Math.ceil(F.funLeft(state));
+  const text: Record<G.FunKind, string> = {
+    butterfly: a.caught ? '✨ 황금 나비를 잡았어요!' : '✨ 황금 나비를 클릭해 잡아요!',
+    merchant: `🛒 떠돌이 상인: ${a.item ? ITEMS[a.item].name : ''} 판매가 ×2 (창고 탭에서 팔기)`,
+    rainbow: '🌈 풍년 무지개: 작물이 2배 빨리 자라요',
+    stars: `🌠 유성우: 반짝이는 별을 클릭! (${a.got ? `${fmt(a.got)}코인 모음` : '아직 0개'})`,
+  };
+  const html = `<b>${text[a.type]}</b><span>${left}초 남음</span>`;
+  if (el.innerHTML !== html) el.innerHTML = html;
+  el.hidden = false;
+}
+
 function renderRaid(): void {
   const r = state.army.raid;
   const el = $('raid');
@@ -697,9 +808,11 @@ interface Settings {
   quality: QualitySetting;
   fps: boolean;
   replant: boolean;
+  sfx: boolean;
+  music: boolean;
 }
 const SETTINGS_KEY = 'yoonsung-farm-settings';
-const settings: Settings = { quality: 'auto', fps: false, replant: true };
+const settings: Settings = { quality: 'auto', fps: false, replant: true, sfx: true, music: true };
 try {
   Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}'));
 } catch {
@@ -722,6 +835,8 @@ function applySettings(): void {
   farm.autoQuality = settings.quality === 'auto';
   if (settings.quality !== 'auto') farm.setQuality(settings.quality);
   $('fps').hidden = !settings.fps;
+  sound.setSfx(settings.sfx);
+  sound.setMusic(settings.music);
 }
 farm.onQualityChange = (q) => {
   if (settings.quality === 'auto' && started)
@@ -738,6 +853,8 @@ function settingsHtml(): string {
   return `<div class="settings">
     <div class="row"><div><b>그래픽 품질</b><span>지금: ${QUALITY_NAME[farm.quality]} · 자동은 버벅이면 알아서 낮춰요</span></div><div class="seg2">${seg}</div></div>
     <div class="row"><div><b>자동 다시 심기</b><span>모두 거두기(H) 후 같은 씨앗을 바로 심어요</span></div><button class="switch ${settings.replant ? 'on' : ''}" data-set="replant" aria-label="자동 다시 심기"></button></div>
+    <div class="row"><div><b>효과음</b><span>수확·동전·칼·대포 소리</span></div><button class="switch ${settings.sfx ? 'on' : ''}" data-set="sfx" aria-label="효과음"></button></div>
+    <div class="row"><div><b>배경 음악</b><span>낮·밤·전투마다 분위기가 바뀌어요</span></div><button class="switch ${settings.music ? 'on' : ''}" data-set="music" aria-label="배경 음악"></button></div>
     <div class="row"><div><b>FPS 표시</b><span>초당 프레임 수를 위쪽에 보여 줘요</span></div><button class="switch ${settings.fps ? 'on' : ''}" data-set="fps" aria-label="FPS 표시"></button></div>
   </div>`;
 }
@@ -753,7 +870,7 @@ function bindSettings(card: HTMLElement): void {
   );
   card.querySelectorAll<HTMLElement>('[data-set]').forEach((b) =>
     b.addEventListener('click', () => {
-      const k = b.dataset.set as 'fps' | 'replant';
+      const k = b.dataset.set as 'fps' | 'replant' | 'sfx' | 'music';
       settings[k] = !settings[k];
       saveSettings();
       applySettings();
@@ -769,6 +886,7 @@ function harvestEverything(): void {
     return;
   }
   const r = G.harvestAll(state, settings.replant);
+  comboPaused = true; // 모두 거두기는 콤보로 치지 않는다
   // 화면 연출은 앞쪽 몇 개만 (DOM을 너무 많이 만들지 않게)
   let shown = 0;
   const rest: G.GameEvent[] = [];
@@ -782,6 +900,8 @@ function harvestEverything(): void {
     } else rest.push(e);
   }
   handleEvents(rest);
+  comboPaused = false;
+  sound.play('coin');
   const parts = [
     r.crops && `작물 ${r.crops}칸`,
     r.buildings && `건물 ${r.buildings}곳`,
@@ -1060,8 +1180,22 @@ function applyTool(x: number, z: number, drag: boolean): void {
       break;
   }
   if (!r) return;
-  if (r.ok) handleEvents(r.events, { x, z });
-  else if (!drag) toast(r.reason, 'bad');
+  if (r.ok) {
+    const sfx = {
+      till: 'till',
+      plant: 'plant',
+      water: 'water',
+      fert: 'till',
+      build: 'build',
+      remove: 'till',
+    } as const;
+    if (tool !== 'hand') sound.play(sfx[tool]);
+    if (tool === 'build') farm.shake(0.15);
+    handleEvents(r.events, { x, z });
+  } else if (!drag) {
+    sound.play('bad');
+    toast(r.reason, 'bad');
+  }
 }
 
 function buildingStatus(b: G.Building): string {
@@ -1082,6 +1216,15 @@ let lastCell = '';
 const canvas = farm.renderer.domElement;
 canvas.addEventListener('pointerdown', (e) => {
   if (!started || modalOpen || e.button !== 0) return;
+  if (farm.hitButterfly(e.clientX, e.clientY)) {
+    handleEvents(F.catchButterfly(state));
+    return;
+  }
+  const cell = farm.pick(e.clientX, e.clientY);
+  if (cell && F.starAt(state, cell.x, cell.z)) {
+    handleEvents(F.catchStar(state, cell.x, cell.z));
+    return;
+  }
   const pirate = farm.pickPirate(e.clientX, e.clientY);
   if (pirate) {
     // 까마귀 모드: 해적을 쪼아요
@@ -1643,6 +1786,7 @@ farm.renderer.setAnimationLoop(() => {
   if (speed > 0 && (!modalOpen || panelUid !== null)) {
     handleEvents(G.tick(state, dt * speed));
     handleEvents(M.tickArmy(state, dt * speed));
+    handleEvents(F.tickFun(state, dt * speed));
   }
   farm.sync(state);
   farm.render(dt);
@@ -1654,7 +1798,11 @@ farm.renderer.setAnimationLoop(() => {
     renderTop();
     renderPanels();
     renderRaid();
+    renderFun();
     updateWalk();
+    sound.setMood(
+      state.army.raid?.phase === 'fight' ? 'battle' : G.isNight(state) ? 'night' : 'day',
+    );
     if (fold.side) {
       const n = Number($('order-count').textContent) || 0;
       const g = $('goal-count').hidden ? 0 : Number($('goal-count').textContent) || 0;
@@ -1671,6 +1819,10 @@ farm.renderer.setAnimationLoop(() => {
     }
   }
   online?.tick(dt);
+  if (comboTimer > 0) {
+    comboTimer -= dt;
+    if (comboTimer <= 0) $('combo').hidden = true;
+  }
   fpsTimer += dt;
   if (settings.fps && fpsTimer > 0.5) {
     fpsTimer = 0;
@@ -1721,7 +1873,9 @@ if (new URLSearchParams(location.search).has('qa')) {
       harvestEverything,
       settings,
       M,
+      F,
       toggleMode,
+      worldToScreen,
     },
   });
 }

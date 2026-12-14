@@ -103,3 +103,66 @@ test('저장·불러오기: 군사 상태 유지, 예전 저장은 기본값', (
   const o = G.deserialize(JSON.stringify(old));
   assert.deepEqual(o.army.units, []);
 });
+
+test('돌발 이벤트: 레벨 2부터, 나비·별 잡기 보상, 무지개는 성장 2배, 상인은 판매가 2배', async () => {
+  const F = await import('../src/fun.ts');
+  const s = setup(5);
+  const coins = s.coins;
+  F.forceFun(s, 'butterfly');
+  assert.ok(F.butterflyPos(s));
+  const ev = F.catchButterfly(s);
+  assert.equal(ev[0].type, 'funcatch');
+  assert.ok(s.coins > coins);
+  assert.equal(F.butterflyPos(s), null, '한 번만 잡힘');
+  assert.equal(F.catchButterfly(s).length, 0);
+
+  F.forceFun(s, 'stars');
+  const fell = [];
+  for (let i = 0; i < 60; i++) fell.push(...F.tickFun(s, 0.1));
+  const star = fell.find((e) => e.type === 'starfall');
+  assert.ok(star);
+  const c2 = s.coins;
+  assert.equal(F.catchStar(s, star.x, star.z)[0].type, 'funcatch');
+  assert.ok(s.coins > c2);
+
+  F.forceFun(s, 'merchant');
+  const item = s.fun.active.item;
+  const before = G.price(s, item);
+  s.fun.active = null;
+  assert.ok(Math.abs(before / G.price(s, item) - 2) < 0.2);
+
+  const a = G.newGame(3);
+  const b = G.newGame(3);
+  for (const g of [a, b]) {
+    g.weather = 'sunny';
+    g.tiles[9 * 20 + 9].crop = {
+      id: 'carrot',
+      growth: 0,
+      watered: false,
+      bug: false,
+      withered: false,
+    };
+  }
+  F.forceFun(a, 'rainbow');
+  G.tick(a, 5);
+  G.tick(b, 5);
+  const ga = a.tiles[9 * 20 + 9].crop.growth;
+  const gb = b.tiles[9 * 20 + 9].crop.growth;
+  assert.ok(Math.abs(ga / gb - 2) < 0.01);
+
+  const low = setup(1);
+  for (let i = 0; i < 2000; i++) F.tickFun(low, 0.5);
+  assert.equal(low.fun.active, null);
+});
+
+test('콤보: 5콤보마다 보너스, 해적 선장은 3차 침략마다', () => {
+  const s = setup(6);
+  assert.equal(G.comboBonus(s, 4).length, 0);
+  const c = s.coins;
+  assert.equal(G.comboBonus(s, 5)[0].type, 'combo');
+  assert.ok(s.coins > c);
+  s.army.wave = 3;
+  M.forceRaid(s);
+  run(s, M.RAID_WARN + 0.2);
+  assert.equal(s.army.units.filter((u) => u.boss).length, 1);
+});

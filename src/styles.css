@@ -2149,3 +2149,81 @@ img {
   font-size: 18px;
   pointer-events: none;
 }
+
+/* ---------- 돌발 이벤트 · 콤보 ---------- */
+#funbar {
+  position: fixed;
+  top: 84px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 29;
+  padding: 9px 18px 10px;
+  border-radius: 18px;
+  border: 3px solid #b8860b;
+  background: linear-gradient(#ffe27a, #f5b82e);
+  color: #4a2f08;
+  font-family: var(--display);
+  text-align: center;
+  box-shadow: var(--shadow);
+  animation: pop 0.3s ease;
+  pointer-events: none;
+  white-space: nowrap;
+}
+#funbar b {
+  display: block;
+  font-weight: 400;
+  font-size: 17px;
+}
+#funbar span {
+  font-size: 12.5px;
+  opacity: 0.85;
+}
+#combo {
+  position: fixed;
+  left: 50%;
+  top: 30%;
+  transform: translateX(-50%);
+  z-index: 28;
+  pointer-events: none;
+  text-align: center;
+  font-family: var(--display);
+  color: #fff;
+  text-shadow:
+    0 3px 0 var(--orange-dark),
+    0 0 18px rgba(255, 180, 60, 0.9);
+}
+#combo b {
+  display: block;
+  font-weight: 400;
+  font-size: 64px;
+  line-height: 1;
+}
+#combo span {
+  font-size: 22px;
+}
+#combo.bump {
+  animation: combo-bump 0.25s ease;
+}
+#combo.hot b {
+  color: #ffe27a;
+  text-shadow:
+    0 3px 0 #b8322b,
+    0 0 24px rgba(255, 90, 60, 0.95);
+}
+@keyframes combo-bump {
+  0% {
+    transform: translateX(-50%) scale(1.45);
+  }
+  100% {
+    transform: translateX(-50%) scale(1);
+  }
+}
+@media (max-width: 600px) {
+  #funbar {
+    white-space: normal;
+    width: calc(100% - 40px);
+  }
+  #combo b {
+    font-size: 44px;
+  }
+}

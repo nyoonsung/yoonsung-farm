@@ -27,7 +27,15 @@ import {
   seasonal,
   wind,
 } from './env.ts';
-import { createCharacter, createPirateShip, createStall, type Character } from './army3d.ts';
+import {
+  createCharacter,
+  createGoldenButterfly,
+  createPirateShip,
+  createRainbow,
+  createStall,
+  type Character,
+} from './army3d.ts';
+import { butterflyPos } from './fun.ts';
 import { createBug, createCrow, createWithered } from './extras.ts';
 import { RAID_WARN, SHIP_OFFSET } from './military.ts';
 import {
@@ -69,6 +77,7 @@ export const PLAZA = { x: -14, z: 27, r: 5.2 };
 const HOUSE = { x: -3, z: -((GRID * TILE) / 2) - 6.5 };
 
 interface UnitView {
+  hit: number;
   char: Character;
   bar: THREE.Group;
   fill: THREE.Mesh;
@@ -239,6 +248,30 @@ export class FarmScene {
   private ballGeo = new THREE.SphereGeometry(0.22, 10, 8);
   private plazaY = 0;
   private focus: THREE.Vector3 | null = null;
+  private shakeAmt = 0;
+  private shakeOff = new THREE.Vector3();
+  private butterfly = createGoldenButterfly();
+  private butterflyGlow = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: sparkleTexture(),
+      color: 0xffd34d,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  private rainbow = createRainbow();
+  private starViews = new Map<string, { sprite: THREE.Sprite; t: number }>();
+  private starMat = new THREE.SpriteMaterial({
+    map: sparkleTexture(),
+    color: 0xfff0a0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+
+  /** 화면 흔들기 (대포·레벨업·선장 등장). */
+  shake(amount: number): void {
+    this.shakeAmt = Math.max(this.shakeAmt, amount);
+  }
 
   /** 까마귀 모드 카메라를 (x, z) 쪽으로 부드럽게 옮긴다. */
   focusOn(x: number, z: number): void {
@@ -449,6 +482,17 @@ export class FarmScene {
     this.ship = createPirateShip();
     this.ship.group.visible = false;
     this.scene.add(this.ship.group);
+    this.butterfly.group.scale.setScalar(1.7);
+    this.butterfly.group.add(this.butterflyGlow);
+    this.butterflyGlow.scale.setScalar(1.6);
+    this.butterfly.group.visible = false;
+    this.scene.add(this.butterfly.group);
+    // 농장 북쪽에서 떠올라 농장 위로 비스듬히 걸친다 (내려다보는 시점에서도 보이게)
+    this.rainbow.position.set(0, -3, -26);
+    this.rainbow.rotation.x = 1.15;
+    this.rainbow.scale.set(0.85, 0.85, 0.13);
+    this.rainbow.visible = false;
+    this.scene.add(this.rainbow);
     this.addMarket();
 
     this.renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -866,7 +910,11 @@ export class FarmScene {
       live.add(u.id);
       let v = this.unitViews.get(u.id);
       if (!v) {
-        const char = createCharacter(u.side, u.id % 6);
+        const char = createCharacter(u.boss ? 'captain' : u.side, u.id % 6);
+        if (u.boss) {
+          char.group.scale.setScalar(1.55);
+          this.shake(0.5);
+        }
         char.group.position.set(u.x, groundY(u.x, u.z), u.z);
         char.group.traverse((o) => (o.castShadow = true));
         const { bar, fill } = this.makeBar();
@@ -875,7 +923,7 @@ export class FarmScene {
         );
         char.group.add(bar);
         this.scene.add(char.group);
-        v = { char, bar, fill, walk: 0, swing: 0, lastHp: u.hp };
+        v = { char, bar, fill, walk: 0, swing: 0, lastHp: u.hp, hit: 0 };
         this.unitViews.set(u.id, v);
       }
       this.placeUnit(v, u, dt);
@@ -897,7 +945,13 @@ export class FarmScene {
     g.position.y = groundY(g.position.x, g.position.z);
     if (moving) g.rotation.y = Math.atan2(dx, dz);
     v.walk += ((moving ? 1 : 0) - v.walk) * Math.min(1, dt * 8);
+    if (u.hp < v.lastHp) v.hit = 0.22;
     if (u.hp < v.lastHp || (u.state === 'siege' && u.cd > 0.9)) v.swing = 0.001;
+    // 맞으면 찌그러졌다 펴진다
+    v.hit = Math.max(0, v.hit - dt);
+    const base = u.boss ? 1.55 : 1;
+    const k = Math.sin((v.hit / 0.22) * Math.PI) * 0.25;
+    g.scale.set(base * (1 + k), base * (1 - k * 0.8), base * (1 + k));
     v.lastHp = u.hp;
     if (v.swing > 0) v.swing = v.swing + dt * 3 > 1 ? 0 : v.swing + dt * 3;
     v.char.animate(this.elapsed + u.id, v.walk, v.swing);
@@ -999,6 +1053,74 @@ export class FarmScene {
       }
     }
     return best;
+  }
+
+  // ---------------- 돌발 이벤트 ----------------
+
+  private animateFun(s: GameState, dt: number): void {
+    // 황금 나비
+    const p = butterflyPos(s);
+    const bf = this.butterfly.group;
+    bf.visible = !!p;
+    if (p) {
+      const prev = bf.position.clone();
+      bf.position.set(p.x, p.y, p.z);
+      const d = bf.position.clone().sub(prev);
+      if (d.lengthSq() > 1e-6) bf.rotation.y = Math.atan2(d.x, d.z);
+      const f = Math.sin(this.elapsed * 22) * 0.9;
+      this.butterfly.wings[0].rotation.z = f;
+      this.butterfly.wings[1].rotation.z = -f;
+      this.butterflyGlow.material.opacity = 0.6 + Math.sin(this.elapsed * 6) * 0.3;
+    }
+    // 무지개
+    const rb = s.fun.active?.type === 'rainbow';
+    const m = this.rainbow.material as THREE.MeshBasicMaterial;
+    m.opacity += ((rb ? 0.45 : 0) - m.opacity) * Math.min(1, dt * 1.5);
+    this.rainbow.visible = m.opacity > 0.01;
+    // 떨어지는 별
+    const live = new Set<string>();
+    for (const st of s.fun.stars) {
+      const key = `${st.x},${st.z}`;
+      live.add(key);
+      let v = this.starViews.get(key);
+      if (!v) {
+        v = { sprite: new THREE.Sprite(this.starMat), t: 0 };
+        v.sprite.renderOrder = 9;
+        this.scene.add(v.sprite);
+        this.starViews.set(key, v);
+      }
+      v.t += dt;
+      const c = tileCenter(st.x, st.z);
+      const fall = Math.min(1, v.t / 0.7);
+      v.sprite.position.set(
+        c.x + (1 - fall) * 6,
+        fall < 1 ? 14 * (1 - fall) + 0.9 : 0.9 + Math.sin(this.elapsed * 4 + st.x) * 0.15,
+        c.z - (1 - fall) * 4,
+      );
+      v.sprite.scale.setScalar(fall < 1 ? 1.2 : 1.1 + Math.sin(this.elapsed * 8 + st.z) * 0.25);
+      if (fall >= 1 && v.t < 0.8) this.fx.dust(new THREE.Vector3(c.x, 0.3, c.z), 0xfff0a0, 8);
+    }
+    for (const [key, v] of this.starViews) {
+      if (live.has(key)) continue;
+      this.scene.remove(v.sprite);
+      this.starViews.delete(key);
+    }
+  }
+
+  /** 클릭 위치 근처에 황금 나비가 있는가 (화면 픽셀 기준). */
+  hitButterfly(clientX: number, clientY: number): boolean {
+    if (!this.butterfly.group.visible) return false;
+    const v = this.butterfly.group.position.clone().project(this.camera);
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const sx = r.left + (v.x * 0.5 + 0.5) * r.width;
+    const sy = r.top + (-v.y * 0.5 + 0.5) * r.height;
+    return Math.hypot(sx - clientX, sy - clientY) < 55;
+  }
+
+  effectCatch(x: number, z: number, y = 1): void {
+    const p = new THREE.Vector3(x, y, z);
+    this.fx.harvest(p, 0xffd34d);
+    this.fx.harvest(p, 0xfff2a0);
   }
 
   // ---------------- 상태 동기화 ----------------
@@ -1682,7 +1804,18 @@ export class FarmScene {
       }
       tgt.y = 0;
     }
+    this.camera.position.sub(this.shakeOff);
     this.controls.update();
+    // 화면 흔들기
+    if (this.shakeAmt > 0.001) {
+      this.shakeAmt *= Math.exp(-dt * 7);
+      this.shakeOff.set(
+        (Math.random() - 0.5) * this.shakeAmt,
+        (Math.random() - 0.5) * this.shakeAmt,
+        (Math.random() - 0.5) * this.shakeAmt,
+      );
+    } else this.shakeOff.set(0, 0, 0);
+    this.camera.position.add(this.shakeOff);
     // 주인공
     this.swingCd = Math.max(0, this.swingCd - dt);
     if (this.swingT > 0) this.swingT = this.swingT + dt * 3.2 > 1 ? 0 : this.swingT + dt * 3.2;
@@ -1693,6 +1826,7 @@ export class FarmScene {
     if (this.state) {
       this.syncArmy(this.state, dt);
       this.animateShip(this.state, dt);
+      this.animateFun(this.state, dt);
     }
     this.animateShots(dt);
 
