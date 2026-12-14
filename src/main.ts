@@ -208,6 +208,17 @@ function stepRobot(dt: number): void {
   }
   if (st.tiles && !st.events.length)
     for (const t of st.tiles.slice(0, 3)) farm.effectTill(t.x, t.z);
+  if (st.built) {
+    farm.effectBuild(st.built.x, st.built.z);
+    farm.poke(st.built.x, st.built.z);
+    sound.play('build');
+    toast(
+      `🤖 ${st.said ?? '건물을 지었어요'}`,
+      'info',
+      icons.building[st.built.type as BuildingId],
+      2200,
+    );
+  }
   comboPaused = true; // 로봇이 거둔 건 콤보로 치지 않는다
   handleEvents(rest);
   comboPaused = false;
@@ -2040,7 +2051,9 @@ farm.renderer.setAnimationLoop(() => {
     return;
   }
   // 건물 창을 열어 두는 동안에도 생산은 계속된다 (다른 창은 일시정지)
-  if (speed > 0 && !catchingUp && (!modalOpen || panelUid !== null)) {
+  // 로봇이 일하는 동안엔 레벨업 같은 알림 창이 떠 있어도 농장이 멈추지 않는다
+  const robotOn = hasRobot && robot.enabled;
+  if (speed > 0 && !catchingUp && (!modalOpen || panelUid !== null || robotOn)) {
     handleEvents(G.tick(state, dt * speed));
     handleEvents(M.tickArmy(state, dt * speed));
     handleEvents(F.tickFun(state, dt * speed));

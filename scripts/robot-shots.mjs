@@ -64,8 +64,9 @@ await A.evaluate(() => {
   document.getElementById('side').classList.add('folded');
   s.orders = [{ id: 77, villager: 1, lines: [{ item: 'carrot', qty: 4 }], reward: 120, xp: 10 }];
 });
+// 로봇은 먼저 밭을 갈고(개간) 나서 심는다
 await A.waitForFunction(() => window.__farm.state.tiles.some((t) => t.crop), null, {
-  timeout: 30000,
+  timeout: 180000,
 });
 await A.waitForTimeout(1500);
 await A.screenshot({ path: 'qa-output/r1-robot-farming.png' });

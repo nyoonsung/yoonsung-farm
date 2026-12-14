@@ -8,6 +8,7 @@
 // (화면에서 일하는 양의 50%, 최대 12시간).
 
 import {
+  BUILDINGS,
   CROP_ORDER,
   CROPS,
   GRID,
@@ -19,6 +20,7 @@ import {
 } from './data.ts';
 import * as G from './game.ts';
 import * as M from './military.ts';
+import * as P from './planner.ts';
 
 export type RobotAct =
   'shoo' | 'bug' | 'clear' | 'harvest' | 'collect' | 'plant' | 'water' | 'fert' | 'till';
@@ -34,6 +36,8 @@ export interface RobotStep {
   events: G.GameEvent[];
   /** 레이저를 쏜 대상 (장면 연출용) */
   shot?: { tx: number; tz: number };
+  /** 새로 지은 건물 (장면 연출용) */
+  built?: { x: number; z: number; type: string };
   /** 일한 칸들 (장면 연출용) */
   tiles?: { x: number; z: number }[];
   said?: string;
@@ -52,6 +56,7 @@ export interface OfflineReport {
   levels: number;
   raidsWon: number;
   raidsLost: number;
+  built: number;
 }
 
 /** 걷는 속도 (걷기 모드 주인공과 같음) */
@@ -65,7 +70,7 @@ const SHOT_TIME = 0.5;
 export const OFFLINE_EFFICIENCY = 0.5;
 export const MAX_AWAY_SECONDS = 12 * 3600;
 /** 화면에선 걷는 동안 다음 일 준비를 겹쳐 하므로, 자리 비운 계산을 화면과 맞추는 보정값 (시험으로 맞춤) */
-const OFFLINE_CALIBRATION = 0.47;
+const OFFLINE_CALIBRATION = 1.38;
 const AREA = 0; // 한 번에 한 칸
 const KEEP_COINS = 300; // 땅·창고 살 때 남겨 둘 돈
 const tileWorld = (x: number, z: number) => ({
@@ -91,35 +96,37 @@ export class Robot {
   enabled = true;
   doing = '쉬는 중';
   /** 지금까지 한 일 수 */
-  count = { planted: 0, tilled: 0, actions: 0 };
+  count = { planted: 0, tilled: 0, actions: 0, built: 0 };
   private cd = 0;
   private sellCd = 0;
   private choresCd = 0;
   private budget = 0;
+  /** 건물 지을 자리로 예약한 칸 (거둔 뒤 다시 심지 않는다) */
+  readonly reserved = new Set<number>();
   private plan: CropId[] = [];
   private planAt = -1;
 
   // ---------- 무엇을 심을까 ----------
 
-  /** 주문·화물선·축제에 필요한데 모자란 작물 수. */
+  /** 주문·화물선·축제에 필요한데 모자란 작물 수 (가공품 재료까지 거꾸로 따라감). */
   private shortage(s: G.GameState): Map<CropId, number> {
-    const need = new Map<ItemId, number>();
-    const add = (item: ItemId, n: number) => need.set(item, (need.get(item) ?? 0) + n);
-    for (const o of s.orders) for (const l of o.lines) add(l.item, l.qty);
-    for (const c of s.ship?.crates ?? []) if (!c.filled) add(c.item, c.qty);
-    if (s.festival && !s.festival.complete)
-      for (const l of s.festival.lines) add(l.item, l.qty - l.done);
+    const need = P.demand(s).crops;
     const growing = new Map<CropId, number>();
     for (const t of s.tiles)
       if (t.crop && !t.crop.withered) growing.set(t.crop.id, (growing.get(t.crop.id) ?? 0) + 1);
     const out = new Map<CropId, number>();
-    for (const [item, n] of need) {
-      if (!(item in CROPS)) continue;
-      const id = item as CropId;
-      const left = n - s.inv[id] - (growing.get(id) ?? 0) * CROPS[id].yield;
+    for (const [id, n] of need) {
+      const left = n - (growing.get(id) ?? 0) * CROPS[id].yield;
       if (left > 0) out.set(id, left);
     }
     return out;
+  }
+
+  /** 건물 자리로 비워 둘 칸인가 (예약했거나, 스프링클러 격자 자리). */
+  private keepFree(s: G.GameState, t: G.Tile, x: number, z: number): boolean {
+    if (t.building) return false;
+    if (this.reserved.has(z * GRID + x)) return true;
+    return P.isSlot(x, z) && s.level >= BUILDINGS.sprinkler.unlockLevel;
   }
 
   /** 심을 작물 우선순위 (모자란 작물 → 시간당 이익 순). 게임 시간 1초에 한 번만 다시 계산. */
@@ -132,8 +139,23 @@ export class Robot {
       .filter(([id]) => ok(id))
       .sort((a, b) => b[1] - a[1])
       .map(([id]) => id);
-    const v = (id: CropId) =>
-      (G.price(s, id) * CROPS[id].yield - CROPS[id].seedCost) / CROPS[id].growTime;
+    // 효율 판단: 밭이 남아도는데 손이 모자라면(밭의 절반도 못 채움) 손 한 번에 가장 많이 버는 작물,
+    // 밭이 모자라면 시간당 가장 많이 버는 작물. 다시 자라는 작물은 다시 심는 손이 안 든다.
+    let plantable = 0;
+    let growing = 0;
+    s.tiles.forEach((tile, i) => {
+      if (!tile.owned || tile.building || this.keepFree(s, tile, i % GRID, Math.floor(i / GRID)))
+        return;
+      plantable++;
+      if (tile.crop && !tile.crop.withered) growing++;
+    });
+    const handShort = plantable > 0 && growing / plantable < 0.5;
+    const v = (id: CropId) => {
+      const c = CROPS[id];
+      const profit = G.price(s, id) * c.yield - c.seedCost;
+      if (handShort) return profit / (c.regrow ? 1 : 2);
+      return profit / (c.regrow ? c.growTime * c.regrow : c.growTime);
+    };
     const value = CROP_ORDER.filter(ok).sort((a, b) => v(b) - v(a));
     this.plan = [...short, ...value.filter((id) => !short.includes(id))];
     return this.plan;
@@ -154,15 +176,19 @@ export class Robot {
       case 'bug':
         return !!t.crop?.bug;
       case 'harvest':
-        return !!t.crop && !t.crop.withered && !t.crop.bug && t.crop.growth >= 1;
+        return (
+          !!t.crop && !t.crop.withered && !t.crop.bug && t.crop.growth >= 1 && G.storageFree(s) > 0
+        );
       case 'clear':
         return !!t.crop?.withered;
       case 'collect': {
         const b = t.building ? G.buildingAt(s, x, z) : null;
-        return !!b && G.storedCount(b) > 0;
+        return !!b && G.storedCount(b) > 0 && G.storageFree(s) > 0;
       }
       case 'plant':
-        return t.soil && !t.crop && !t.building && !!this.cropFor(s, x, z);
+        return (
+          t.soil && !t.crop && !t.building && !this.keepFree(s, t, x, z) && !!this.cropFor(s, x, z)
+        );
       case 'water':
         return (
           !!t.crop &&
@@ -175,7 +201,7 @@ export class Robot {
       case 'fert':
         return t.soil && !t.fert && s.inv.fertilizer > 0 && !!t.crop && t.crop.growth < 0.5;
       case 'till':
-        return t.owned && !t.soil && !t.building && !t.crop;
+        return t.owned && !t.soil && !t.building && !t.crop && !this.keepFree(s, t, x, z);
     }
   }
 
@@ -249,12 +275,18 @@ export class Robot {
       }
       if (best) return { kind: 'attack', id: best.id };
     }
+    // 창고가 꽉 차면 무엇보다 먼저 판다 (안 그러면 수확도 못 한다)
+    if (this.sellCd <= 0 && G.storageFree(s) < Math.max(3, s.storageCap * 0.05))
+      return { kind: 'sell' };
     for (const act of ['shoo', 'bug', 'harvest'] as RobotAct[]) {
       const p = this.nearest(s, act);
       if (p) return { kind: 'tile', act, ...p };
     }
     if (this.canDeliver(s)) return { kind: 'deliver' };
-    for (const act of ['clear', 'collect', 'plant', 'till', 'water', 'fert'] as RobotAct[]) {
+    // 잡무(건설·땅·창고·업적)는 4초마다 한 번, 밭일보다 먼저 챙긴다
+    if (this.choresCd <= 0) return { kind: 'chores' };
+    // 개간은 한 번 하면 끝나므로 심기보다 먼저 (밭을 먼저 넓혀 놓아야 더 많이 거둔다)
+    for (const act of ['clear', 'collect', 'till', 'plant', 'water', 'fert'] as RobotAct[]) {
       const p = this.nearest(s, act);
       if (p) return { kind: 'tile', act, ...p };
     }
@@ -328,9 +360,16 @@ export class Robot {
         said.push('창고 넓히기');
       }
     }
-    // 밭이 거의 다 찼고 돈이 넉넉하면 가운데에서 가까운 옆 땅을 산다
-    const free = s.tiles.filter((t) => t.owned && !t.building && !t.crop).length;
-    if (free < 6 && s.coins > G.plotPrice(s) * 3 + KEEP_COINS) {
+    // 밭 대부분에 작물이 자라고 있고 돈이 넉넉하면 가운데에서 가까운 옆 땅을 산다
+    let plantable = 0;
+    let growing = 0;
+    s.tiles.forEach((t, i) => {
+      if (!t.owned || t.building || this.keepFree(s, t, i % GRID, Math.floor(i / GRID))) return;
+      plantable++;
+      if (t.crop && !t.crop.withered) growing++;
+    });
+    const busy = plantable > 0 && growing / plantable >= 0.75;
+    if (busy && s.coins > G.plotPrice(s) * 4 + KEEP_COINS + P.reserveCoins(s)) {
       let best: [number, number] | null = null;
       let bd = Infinity;
       for (let z = 0; z < GRID; z += 2)
@@ -347,23 +386,49 @@ export class Robot {
         }
       }
     }
-    return { events, said: said.join(' · ') || undefined };
+    // 건설: 무엇을 어디에 지을지 계획해서 한 번에 하나씩 (planner.ts)
+    const d = P.demand(s);
+    P.tuneRecipes(s, d);
+    const plan = P.planBuild(s, this.reserved, d);
+    let built: RobotStep['built'];
+    if (plan) {
+      events.push(...plan.events);
+      if (plan.said) said.push(plan.said);
+      built = plan.built;
+      if (built) this.count.built++;
+    }
+    return { events, said: said.join(' · ') || undefined, built };
   }
 
   private sell(s: G.GameState): RobotStep {
     this.sellCd = 10;
-    const keep = new Set<ItemId>(['golden', 'fertilizer']);
-    for (const o of s.orders) for (const l of o.lines) keep.add(l.item);
-    for (const c of s.ship?.crates ?? []) keep.add(c.item);
-    for (const l of s.festival?.lines ?? []) keep.add(l.item);
+    // 남겨 둘 양: 주문·화물선·축제와 그 재료 사슬은 전부, 건물 레시피 재료는 넉넉히 15개까지
+    const keep = new Map<ItemId, number>([
+      ['golden', Infinity],
+      ['fertilizer', 30],
+    ]);
+    for (const b of s.buildings)
+      for (const r of BUILDINGS[b.type].recipes)
+        for (const k of Object.keys(r.inputs) as ItemId[])
+          keep.set(k, Math.max(keep.get(k) ?? 0, 15));
+    // 가공 재료 사슬에 든 물건은 20개, 주문·화물선·축제에 바로 낼 물건은 필요한 수만큼 (그 이상은 판다)
+    for (const k of P.demand(s).items) keep.set(k, Math.max(keep.get(k) ?? 0, 20));
+    const need = new Map<ItemId, number>();
+    const add = (k: ItemId, n: number) => need.set(k, (need.get(k) ?? 0) + n);
+    for (const o of s.orders) for (const l of o.lines) add(l.item, l.qty);
+    for (const c of s.ship?.crates ?? []) if (!c.filled) add(c.item, c.qty);
+    if (s.festival && !s.festival.complete)
+      for (const l of s.festival.lines) add(l.item, l.qty - l.done);
+    for (const [k, n] of need) keep.set(k, Math.max(keep.get(k) ?? 0, n));
     const events: G.GameEvent[] = [];
-    // 가장 많이 쌓인 것부터, 창고에 40% 여유가 생길 때까지
-    const items = ITEM_ORDER.filter((k) => !keep.has(k) && s.inv[k] > 0).sort(
-      (a, b) => s.inv[b] * ITEMS[b].price - s.inv[a] * ITEMS[a].price,
+    const extra = (k: ItemId) => s.inv[k] - (keep.get(k) ?? 0);
+    // 남는 게 가장 많은 것부터, 창고에 40% 여유가 생길 때까지
+    const items = ITEM_ORDER.filter((k) => extra(k) > 0).sort(
+      (a, b) => extra(b) * ITEMS[b].price - extra(a) * ITEMS[a].price,
     );
     for (const item of items) {
       if (G.storageFree(s) > s.storageCap * 0.4) break;
-      const r = G.sell(s, item, Math.ceil(s.inv[item] * 0.7));
+      const r = G.sell(s, item, Math.ceil(extra(item) * 0.8));
       if (r.ok) events.push(...r.events);
     }
     return { events, said: events.length ? '남는 물건 팔기' : undefined };
@@ -492,7 +557,8 @@ export class Robot {
         this.budget = 0;
         break;
       }
-      this.budget -= 1;
+      // 잡무(건설·업적 등)는 걷지 않고 머릿속으로 하는 일이라 예산을 쓰지 않는다
+      if (task.kind !== 'chores') this.budget -= 1;
       switch (task.kind) {
         case 'attack': {
           const u = s.army.units.find((q) => q.id === task.id && q.hp > 0);
@@ -536,6 +602,7 @@ export async function runOffline(
   onProgress?: (ratio: number) => void,
 ): Promise<OfflineReport> {
   const before = {
+    built: robot.count.built,
     coins: s.coins,
     level: s.level,
     soil: s.tiles.filter((t) => t.soil).length,
@@ -556,6 +623,7 @@ export async function runOffline(
     levels: 0,
     raidsWon: 0,
     raidsLost: 0,
+    built: 0,
   };
   const tally = (ev: G.GameEvent[]) => {
     for (const e of ev) {
@@ -585,5 +653,6 @@ export async function runOffline(
   rep.plots = Math.round((G.ownedCount(s) - before.owned) / 4);
   rep.coins = s.coins - before.coins;
   rep.levels = s.level - before.level;
+  rep.built = robot.count.built - before.built;
   return rep;
 }
