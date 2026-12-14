@@ -111,8 +111,55 @@ export interface Crow {
 
 export type Stats = Record<StatKey, number>;
 
+// ---------- 군사 ----------
+export interface Unit {
+  id: number;
+  side: 'pirate' | 'soldier';
+  x: number;
+  z: number;
+  hp: number;
+  max: number;
+  atk: number;
+  cd: number;
+  state: 'walk' | 'siege' | 'flee' | 'guard';
+  loot: number;
+  /** 병사가 지키는 자리 */
+  px: number;
+  pz: number;
+}
+export interface Raid {
+  phase: 'coming' | 'fight';
+  t: number;
+  angle: number;
+  lx: number;
+  lz: number;
+  wave: number;
+  total: number;
+  killed: number;
+  lost: number;
+}
+export interface Army {
+  wallHp: number;
+  nextRaidAt: number;
+  wave: number;
+  raid: Raid | null;
+  units: Unit[];
+  nextId: number;
+  cds: Record<number, number>;
+}
+export const newArmy = (): Army => ({
+  wallHp: 0,
+  nextRaidAt: 0,
+  wave: 1,
+  raid: null,
+  units: [],
+  nextId: 1,
+  cds: {},
+});
+
 export interface GameState {
   version: 2;
+  army: Army;
   coins: number;
   xp: number;
   level: number;
@@ -169,7 +216,15 @@ export type GameEvent =
   | { type: 'bug'; x: number; z: number }
   | { type: 'achievement'; id: string }
   | { type: 'discover'; item: ItemId }
-  | { type: 'coins'; amount: number };
+  | { type: 'coins'; amount: number }
+  | { type: 'raidwarn'; angle: number; wave: number }
+  | { type: 'raidstart'; count: number }
+  | { type: 'raidend'; won: boolean; reward: number; lost: number; killed: number }
+  | { type: 'arrow'; fx: number; fz: number; tx: number; tz: number; cannon: boolean }
+  | { type: 'unitdown'; side: 'pirate' | 'soldier'; x: number; z: number; loot: number }
+  | { type: 'loot'; x: number; z: number; amount: number }
+  | { type: 'wallhit'; x: number; z: number }
+  | { type: 'herohit'; x: number; z: number; count: number };
 
 export type Result = { ok: true; events: GameEvent[] } | { ok: false; reason: string };
 
@@ -190,6 +245,8 @@ const emptyStats = (): Stats => ({
   ships: 0,
   festivals: 0,
   built: 0,
+  raids: 0,
+  pirates: 0,
 });
 
 // ---------- 난수 ----------
@@ -242,6 +299,7 @@ export function newGame(seed = Date.now() >>> 0): GameState {
   }
   const s: GameState = {
     version: 2,
+    army: newArmy(),
     coins: START_COINS,
     xp: 0,
     level: 1,
@@ -336,7 +394,7 @@ export function xpProgress(s: GameState): { cur: number; need: number; ratio: nu
   const hi = LEVEL_XP[s.level];
   return { cur: s.xp - lo, need: hi - lo, ratio: (s.xp - lo) / (hi - lo) };
 }
-function addXp(s: GameState, amount: number, events: GameEvent[]): void {
+export function addXp(s: GameState, amount: number, events: GameEvent[]): void {
   s.xp += Math.round(amount);
   const lv = levelForXp(s.xp);
   while (s.level < lv) {
@@ -344,7 +402,7 @@ function addXp(s: GameState, amount: number, events: GameEvent[]): void {
     events.push({ type: 'levelup', level: s.level });
   }
 }
-function addCoins(s: GameState, amount: number, events: GameEvent[]): void {
+export function addCoins(s: GameState, amount: number, events: GameEvent[]): void {
   s.coins += amount;
   s.stats.earned += amount;
   events.push({ type: 'coins', amount });
@@ -589,6 +647,13 @@ export function build(s: GameState, x: number, z: number, type: BuildingId): Res
   if (t.building || t.crop) return fail('빈 칸에만 지을 수 있어요');
   if (s.level < def.unlockLevel)
     return fail(`${def.name}은 레벨 ${def.unlockLevel}부터 지을 수 있어요`);
+  if (type === 'castle' && s.buildings.some((q) => q.type === 'castle'))
+    return fail('성은 하나만 지을 수 있어요');
+  if (
+    (type === 'tower' || type === 'barracks' || type === 'cannon') &&
+    !s.buildings.some((q) => q.type === 'castle')
+  )
+    return fail('먼저 성을 지어야 해요');
   if (s.coins < def.cost) return fail(`코인이 부족해요 (${def.cost}코인 필요)`);
   s.coins -= def.cost;
   const b: Building = {
@@ -701,8 +766,15 @@ export function beautyBonus(s: GameState): number {
 
 // ---------- 시장 ----------
 /** 한 개 가격 (오늘 판 개수 extra만큼 더 판 뒤의 값). */
+/** 걷기 모드로 시장에 직접 가면 판매가 보너스 (저장하지 않는 일시 상태). */
+let marketBonus = 0;
+export function setMarketBonus(v: number): void {
+  marketBonus = v;
+}
+export const getMarketBonus = () => marketBonus;
+
 export function price(s: GameState, item: ItemId, extra = 0): number {
-  let p = ITEMS[item].price * s.priceMult[item];
+  let p = ITEMS[item].price * s.priceMult[item] * (1 + marketBonus);
   if (item === s.hot) p *= 1.7;
   if (item === s.glut) p *= 0.6;
   const def = CROPS[item as CropId];
@@ -1218,6 +1290,7 @@ export function deserialize(json: string): GameState | null {
       s.soldToday[k] ??= 0;
     }
     s.stats = { ...emptyStats(), ...s.stats };
+    s.army = { ...newArmy(), ...s.army };
     return s;
   } catch {
     return null;

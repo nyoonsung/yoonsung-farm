@@ -222,12 +222,18 @@ export type BuildingId =
   | 'picnic'
   | 'fountain'
   | 'arch'
-  | 'statue';
-export type BuildingCategory = 'animal' | 'craft' | 'farm' | 'decor';
+  | 'statue'
+  | 'castle'
+  | 'wall'
+  | 'tower'
+  | 'barracks'
+  | 'cannon';
+export type BuildingCategory = 'animal' | 'craft' | 'farm' | 'military' | 'decor';
 export const CATEGORY_NAME: Record<BuildingCategory, string> = {
   farm: '농사 설비',
   animal: '동물',
   craft: '가공',
+  military: '성·군사',
   decor: '장식',
 };
 
@@ -448,6 +454,46 @@ export const BUILDINGS: Record<BuildingId, BuildingDef> = {
   fountain: b('fountain', '분수', 'decor', 14, 650, '아름다움 +32', [], 0, 32, false),
   arch: b('arch', '꽃 아치', 'decor', 18, 900, '아름다움 +40', [], 0, 40, false),
   statue: b('statue', '황금 동상', 'decor', 28, 2600, '아름다움 +90', [], 0, 90, false),
+  // 성 · 군사
+  castle: b(
+    'castle',
+    '성',
+    'military',
+    6,
+    900,
+    '영지의 심장. 하나만 지을 수 있어요. 궁수가 해적을 쏘고, 망루·병영·대포를 지을 수 있게 돼요.',
+    [],
+    0,
+    25,
+  ),
+  wall: b(
+    'wall',
+    '성벽',
+    'military',
+    6,
+    60,
+    '성벽 내구도 +80. 성벽이 버티는 동안 해적은 약탈하지 못해요.',
+    [],
+    0,
+    1,
+  ),
+  tower: b('tower', '망루', 'military', 7, 350, '가까이 온 해적에게 화살을 쏴요. (성 필요)'),
+  barracks: b(
+    'barracks',
+    '병영',
+    'military',
+    9,
+    800,
+    '병사 2명이 해적과 맞서 싸워요. 업그레이드하면 병사가 늘어요. (성 필요)',
+  ),
+  cannon: b(
+    'cannon',
+    '대포',
+    'military',
+    14,
+    1500,
+    '멀리 있는 해적 무리를 한 번에 날려요. (성 필요)',
+  ),
 };
 export const BUILDING_ORDER = Object.keys(BUILDINGS) as BuildingId[];
 
@@ -498,7 +544,9 @@ export type StatKey =
   | 'crafted'
   | 'ships'
   | 'festivals'
-  | 'built';
+  | 'built'
+  | 'raids'
+  | 'pirates';
 
 export interface Achievement {
   id: string;
@@ -547,4 +595,7 @@ export const ACHIEVEMENTS: Achievement[] = [
   ach('x1', '수집가', '도감 20종 발견', 'codex', 20, 600),
   ach('x2', '박물학자', '도감 모두 채우기', 'codex', ITEM_ORDER.length, 8000),
   ach('u1', '건축가', '건물·장식 30개 짓기', 'built', 30, 800),
+  ach('r1', '첫 승리', '해적 침략 1번 막아 내기', 'raids', 1, 300),
+  ach('r2', '바다의 수호자', '해적 침략 10번 막아 내기', 'raids', 10, 4000),
+  ach('r3', '해적 사냥꾼', '해적 100명 물리치기', 'pirates', 100, 3000),
 ];

@@ -27,8 +27,18 @@ import {
   seasonal,
   wind,
 } from './env.ts';
+import { createCharacter, createPirateShip, createStall, type Character } from './army3d.ts';
 import { createBug, createCrow, createWithered } from './extras.ts';
-import { canBuyPlot, isNight, season, storedCount, type Building, type GameState } from './game.ts';
+import { RAID_WARN, SHIP_OFFSET } from './military.ts';
+import {
+  canBuyPlot,
+  isNight,
+  season,
+  storedCount,
+  type Building,
+  type GameState,
+  type Unit,
+} from './game.ts';
 import { bubbleTexture, sparkleTexture, type IconSet } from './icons.ts';
 import { Fx, Life } from './life.ts';
 import {
@@ -52,6 +62,33 @@ import {
 import { Post } from './post.ts';
 
 export type Quality = 'high' | 'medium' | 'low';
+export type ViewMode = 'crow' | 'walk';
+
+/** 시장 광장 (농장 남쪽). */
+export const PLAZA = { x: -14, z: 27, r: 5.2 };
+const HOUSE = { x: -3, z: -((GRID * TILE) / 2) - 6.5 };
+
+interface UnitView {
+  char: Character;
+  bar: THREE.Group;
+  fill: THREE.Mesh;
+  walk: number;
+  swing: number;
+  lastHp: number;
+}
+interface Shot {
+  obj: THREE.Object3D;
+  from: THREE.Vector3;
+  to: THREE.Vector3;
+  t: number;
+  dur: number;
+  cannon: boolean;
+}
+
+const groundY = (x: number, z: number) =>
+  Math.abs(x) < (GRID * TILE) / 2 + 0.3 && Math.abs(z) < (GRID * TILE) / 2 + 0.3
+    ? 0
+    : Math.max(SEA_LEVEL, heightAt(x, z));
 
 interface TileView {
   root: THREE.Group;
@@ -183,6 +220,31 @@ export class FarmScene {
   private fastTime = 0;
   private lastDowngrade = -999;
   fps = 60;
+  // 걷기 모드 · 군사
+  mode: ViewMode = 'crow';
+  readonly hero: Character;
+  readonly heroPos = new THREE.Vector3(HOUSE.x + 2, 0, HOUSE.z + 6);
+  private heroYaw = 0;
+  private heroWalk = 0;
+  private swingT = 0;
+  private swingCd = 0;
+  private state: GameState | null = null;
+  private unitViews = new Map<number, UnitView>();
+  private ship: ReturnType<typeof createPirateShip>;
+  private shipR = 140;
+  private shipAngle = 0;
+  private shots: Shot[] = [];
+  private npcs: Character[] = [];
+  private arrowGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.8, 4).rotateX(Math.PI / 2);
+  private ballGeo = new THREE.SphereGeometry(0.22, 10, 8);
+  private plazaY = 0;
+  private focus: THREE.Vector3 | null = null;
+
+  /** 까마귀 모드 카메라를 (x, z) 쪽으로 부드럽게 옮긴다. */
+  focusOn(x: number, z: number): void {
+    if (this.mode === 'crow') this.focus = new THREE.Vector3(x, 0, z);
+  }
+  private colliders: { x: number; z: number; r: number }[] = [];
 
   constructor(container: HTMLElement, icons: IconSet) {
     this.icons = icons;
@@ -381,6 +443,14 @@ export class FarmScene {
     this.life = new Life(this.scene, chimney);
     this.fx = new Fx(this.scene);
 
+    this.hero = createCharacter('hero', 4);
+    this.hero.group.traverse((o) => (o.castShadow = true));
+    this.scene.add(this.hero.group);
+    this.ship = createPirateShip();
+    this.ship.group.visible = false;
+    this.scene.add(this.ship.group);
+    this.addMarket();
+
     this.renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('keydown', (e) => this.keys.add(e.code));
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -549,6 +619,7 @@ export class FarmScene {
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     const avoid = (x: number, z: number) =>
       Math.hypot(x - hx, z - hz) < 6.5 ||
+      Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r + 2.5 ||
       Math.hypot((x - POND.x) / 1.2, z - POND.z) < 5.5 ||
       (Math.abs(x) < HALF + 2 && Math.abs(z) < HALF + 2) ||
       (Math.abs(x) < 2.4 && z > HALF) ||
@@ -636,6 +707,300 @@ export class FarmScene {
     return chimney;
   }
 
+  // ---------------- 시장 광장 ----------------
+
+  private addMarket(): void {
+    const y = heightAt(PLAZA.x, PLAZA.z);
+    const ground = new THREE.Mesh(
+      new THREE.CylinderGeometry(PLAZA.r, PLAZA.r + 0.3, 0.6, 28),
+      mat(0xd9cdb2),
+    );
+    ground.position.set(PLAZA.x, y - 0.22, PLAZA.z);
+    ground.receiveShadow = true;
+    this.decorPool.set(
+      'plaza',
+      bake(ground).parts,
+      composeAt(tmpV.set(PLAZA.x, y - 0.22, PLAZA.z)),
+    );
+    ground.geometry.dispose();
+    const stalls: [number, number, number, number[]][] = [
+      [-3.6, -2.2, 0xd8434a, [0xe2382c, 0xf07f1e, 0xf2cd66]],
+      [3.6, -2.2, 0x3f6fb5, [0x6b2a7a, 0x3d4fb5, 0xe22b36]],
+      [0, 3.8, 0x5f8f3e, [0xf6ead8, 0xc9853b, 0xf28a1d]],
+    ];
+    stalls.forEach(([dx, dz, c, goods], i) => {
+      const rot = Math.atan2(-dx, -dz);
+      this.colliders.push({ x: PLAZA.x + dx, z: PLAZA.z + dz, r: 1.1 });
+      this.decorPool.set(
+        `stall${i}`,
+        bake(createStall(c, goods)).parts,
+        composeAt(tmpV.set(PLAZA.x + dx, y + 0.08, PLAZA.z + dz), rot),
+      );
+      const npc = createCharacter('villager', [0, 2, 5][i]);
+      npc.group.position.set(PLAZA.x + dx * 1.22, y + 0.08, PLAZA.z + dz * 1.22);
+      npc.group.rotation.y = rot;
+      npc.group.traverse((o) => (o.castShadow = true));
+      this.scene.add(npc.group);
+      this.npcs.push(npc);
+    });
+    // 광장 가운데 우물 겸 분수
+    this.addStatic(createWell(), PLAZA.x, PLAZA.z, 0.4, 0.9);
+    // 안내 표지판
+    const sign = new THREE.Group();
+    sign.add(mesh(new THREE.BoxGeometry(0.1, 1.2, 0.1), mat(0x8a5a32), 0, 0.6, 0));
+    sign.add(mesh(new THREE.BoxGeometry(1.3, 0.45, 0.08), mat(0xe9cf8e), 0, 1.15, 0));
+    sign.add(mesh(new THREE.BoxGeometry(1.1, 0.08, 0.09), mat(0xd8434a), 0, 1.15, 0));
+    this.addStatic(sign, PLAZA.x + 3, PLAZA.z - PLAZA.r - 0.3, -0.5);
+  }
+
+  // ---------------- 걷기 모드 ----------------
+
+  setMode(m: ViewMode): void {
+    this.mode = m;
+    if (m === 'walk') {
+      this.controls.minDistance = 4;
+      this.controls.maxDistance = 26;
+      const off = new THREE.Vector3(0, 7, 9);
+      this.controls.target.set(this.heroPos.x, this.heroPos.y + 1, this.heroPos.z);
+      this.camera.position.copy(this.controls.target).add(off);
+    } else {
+      this.controls.minDistance = 12;
+      this.controls.maxDistance = 85;
+      this.resetCamera();
+    }
+  }
+
+  private blocked(x: number, z: number): boolean {
+    if (heightAt(x, z) < SEA_LEVEL + 0.25 && !(Math.abs(x) < HALF && Math.abs(z) < HALF))
+      return true;
+    if (Math.hypot((x - HOUSE.x) / 1.3, z - HOUSE.z) < 2.6) return true;
+    if (Math.hypot(x - PLAZA.x, z - PLAZA.z) < 0.9) return true;
+    for (const c of this.colliders) if (Math.hypot(x - c.x, z - c.z) < c.r) return true;
+    const s = this.state;
+    if (s) {
+      const tx = Math.floor(x / TILE + GRID / 2);
+      const tz = Math.floor(z / TILE + GRID / 2);
+      if (tx >= 0 && tz >= 0 && tx < GRID && tz < GRID && s.tiles[tz * GRID + tx].building) {
+        const c = tileCenter(tx, tz);
+        if (Math.abs(x - c.x) < 0.85 && Math.abs(z - c.z) < 0.85) return true;
+      }
+    }
+    return false;
+  }
+
+  private moveHero(dt: number, dir: THREE.Vector3): void {
+    const moving = dir.lengthSq() > 0;
+    this.heroWalk += ((moving ? 1 : 0) - this.heroWalk) * Math.min(1, dt * 10);
+    if (moving) {
+      dir.normalize();
+      const sp = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 9 : 5.5) * dt;
+      const nx = this.heroPos.x + dir.x * sp;
+      const nz = this.heroPos.z + dir.z * sp;
+      if (!this.blocked(nx, this.heroPos.z)) this.heroPos.x = nx;
+      if (!this.blocked(this.heroPos.x, nz)) this.heroPos.z = nz;
+      const yaw = Math.atan2(dir.x, dir.z);
+      let d = yaw - this.heroYaw;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      this.heroYaw += d * Math.min(1, dt * 12);
+    }
+    this.heroPos.y =
+      Math.hypot(this.heroPos.x - PLAZA.x, this.heroPos.z - PLAZA.z) < PLAZA.r + 0.2
+        ? this.plazaY
+        : groundY(this.heroPos.x, this.heroPos.z);
+  }
+
+  /** 칼 휘두르기. 쿨다운 중이면 null, 아니면 칼끝 위치. */
+  heroSwing(): { x: number; z: number } | null {
+    if (this.swingCd > 0) return null;
+    this.swingCd = 0.42;
+    this.swingT = 0.001;
+    return {
+      x: this.heroPos.x + Math.sin(this.heroYaw) * 1.1,
+      z: this.heroPos.z + Math.cos(this.heroYaw) * 1.1,
+    };
+  }
+
+  /** 주인공이 지금 서 있는 곳. */
+  heroPlace(): 'market' | 'farm' | 'wild' {
+    const p = this.heroPos;
+    if (Math.hypot(p.x - PLAZA.x, p.z - PLAZA.z) < PLAZA.r + 1) return 'market';
+    if (Math.abs(p.x) < HALF && Math.abs(p.z) < HALF) return 'farm';
+    return 'wild';
+  }
+
+  /** 주인공 앞 칸 (걷기 모드에서 F로 상호작용). */
+  heroTile(): { x: number; z: number } | null {
+    const x = Math.floor((this.heroPos.x + Math.sin(this.heroYaw) * 1.2) / TILE + GRID / 2);
+    const z = Math.floor((this.heroPos.z + Math.cos(this.heroYaw) * 1.2) / TILE + GRID / 2);
+    return x >= 0 && z >= 0 && x < GRID && z < GRID ? { x, z } : null;
+  }
+
+  // ---------------- 해적 · 병사 ----------------
+
+  private makeBar(): { bar: THREE.Group; fill: THREE.Mesh } {
+    const bar = new THREE.Group();
+    const bg = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.9, 0.12),
+      new THREE.MeshBasicMaterial({
+        color: 0x2a1f18,
+        depthTest: false,
+        transparent: true,
+        opacity: 0.8,
+      }),
+    );
+    const fill = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.84, 0.07).translate(0.42, 0, 0),
+      new THREE.MeshBasicMaterial({ color: 0xe24a3b, depthTest: false }),
+    );
+    fill.position.set(-0.42, 0, 0.001);
+    bg.renderOrder = 11;
+    fill.renderOrder = 12;
+    bar.add(bg, fill);
+    bar.position.y = 1.95;
+    return { bar, fill };
+  }
+
+  private syncArmy(s: GameState, dt: number): void {
+    const live = new Set<number>();
+    for (const u of s.army.units) {
+      live.add(u.id);
+      let v = this.unitViews.get(u.id);
+      if (!v) {
+        const char = createCharacter(u.side, u.id % 6);
+        char.group.position.set(u.x, groundY(u.x, u.z), u.z);
+        char.group.traverse((o) => (o.castShadow = true));
+        const { bar, fill } = this.makeBar();
+        (fill.material as THREE.MeshBasicMaterial).color.setHex(
+          u.side === 'pirate' ? 0xe24a3b : 0x4aa3e2,
+        );
+        char.group.add(bar);
+        this.scene.add(char.group);
+        v = { char, bar, fill, walk: 0, swing: 0, lastHp: u.hp };
+        this.unitViews.set(u.id, v);
+      }
+      this.placeUnit(v, u, dt);
+    }
+    for (const [id, v] of this.unitViews) {
+      if (live.has(id)) continue;
+      this.scene.remove(v.char.group);
+      this.unitViews.delete(id);
+    }
+  }
+
+  private placeUnit(v: UnitView, u: Unit, dt: number): void {
+    const g = v.char.group;
+    const dx = u.x - g.position.x;
+    const dz = u.z - g.position.z;
+    const moving = Math.hypot(dx, dz) > 0.02;
+    g.position.x += dx * Math.min(1, dt * 12);
+    g.position.z += dz * Math.min(1, dt * 12);
+    g.position.y = groundY(g.position.x, g.position.z);
+    if (moving) g.rotation.y = Math.atan2(dx, dz);
+    v.walk += ((moving ? 1 : 0) - v.walk) * Math.min(1, dt * 8);
+    if (u.hp < v.lastHp || (u.state === 'siege' && u.cd > 0.9)) v.swing = 0.001;
+    v.lastHp = u.hp;
+    if (v.swing > 0) v.swing = v.swing + dt * 3 > 1 ? 0 : v.swing + dt * 3;
+    v.char.animate(this.elapsed + u.id, v.walk, v.swing);
+    v.fill.scale.x = Math.max(0.001, u.hp / u.max);
+    v.bar.visible = u.hp < u.max;
+    // 체력 막대는 늘 카메라를 본다
+    v.bar.quaternion.copy(g.quaternion).invert().multiply(this.camera.quaternion);
+  }
+
+  private animateShip(s: GameState, dt: number): void {
+    const r = s.army.raid;
+    const sh = this.ship.group;
+    if (r) {
+      this.shipAngle = r.angle;
+      const dock = Math.hypot(r.lx, r.lz) + SHIP_OFFSET;
+      const target = r.phase === 'coming' ? dock + (r.t / RAID_WARN) * 45 : dock;
+      if (!sh.visible) this.shipR = target + 10;
+      this.shipR += (target - this.shipR) * Math.min(1, dt * 2);
+      sh.visible = true;
+    } else if (sh.visible) {
+      this.shipR += dt * 9;
+      if (this.shipR > 130) sh.visible = false;
+    }
+    if (!sh.visible) return;
+    const a = this.shipAngle;
+    sh.position.set(
+      Math.cos(a) * this.shipR,
+      SEA_LEVEL - 0.35 + Math.sin(this.elapsed * 1.3) * 0.12,
+      Math.sin(a) * this.shipR,
+    );
+    const leaving = !r;
+    sh.rotation.y = Math.atan2(-Math.cos(a), -Math.sin(a)) + (leaving ? Math.PI : 0);
+    sh.rotation.z = Math.sin(this.elapsed * 0.9) * 0.04;
+    this.ship.sail.scale.z = 1 + Math.sin(this.elapsed * 2) * 0.1;
+  }
+
+  /** 화살 · 대포알. */
+  effectShot(fx: number, fz: number, tx: number, tz: number, cannon: boolean): void {
+    const from = new THREE.Vector3(fx, cannon ? 0.9 : 2.6, fz);
+    const to = new THREE.Vector3(tx, groundY(tx, tz) + 0.9, tz);
+    const obj = cannon
+      ? new THREE.Mesh(this.ballGeo, mat(0x2a2d31))
+      : new THREE.Mesh(this.arrowGeo, mat(0x6b4426));
+    obj.position.copy(from);
+    this.scene.add(obj);
+    this.shots.push({ obj, from, to, t: 0, dur: cannon ? 0.9 : 0.35, cannon });
+    if (cannon) this.fx.dust(from.clone().setY(1), 0xdedede, 6);
+  }
+
+  effectDown(x: number, z: number, side: 'pirate' | 'soldier'): void {
+    const p = new THREE.Vector3(x, groundY(x, z) + 0.3, z);
+    this.fx.dust(p, side === 'pirate' ? 0x5a4a3a : 0x8fb8e8, 14);
+    if (side === 'pirate') this.fx.harvest(p, 0xffd34d);
+  }
+
+  effectHit(x: number, z: number): void {
+    this.fx.dust(new THREE.Vector3(x, groundY(x, z) + 0.5, z), 0xd9c7a8, 6);
+  }
+
+  private animateShots(dt: number): void {
+    for (const sh of this.shots) {
+      sh.t += dt / sh.dur;
+      const k = Math.min(1, sh.t);
+      const prev = sh.obj.position.clone();
+      sh.obj.position.lerpVectors(sh.from, sh.to, k);
+      sh.obj.position.y += Math.sin(k * Math.PI) * (sh.cannon ? 4 : 1.2);
+      if (!sh.cannon) sh.obj.lookAt(sh.obj.position.clone().add(sh.obj.position.clone().sub(prev)));
+      if (k >= 1) {
+        this.scene.remove(sh.obj);
+        if (sh.cannon) {
+          this.fx.dust(sh.to, 0x3a3530, 18);
+          this.fx.dust(sh.to, 0xffb347, 8);
+        }
+      }
+    }
+    this.shots = this.shots.filter((sh) => sh.t < 1);
+  }
+
+  /** 클릭한 곳 근처의 해적 (까마귀 모드에서 쪼기). */
+  pickPirate(clientX: number, clientY: number): { x: number; z: number } | null {
+    const s = this.state;
+    if (!s?.army.units.length) return null;
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - r.left) / r.width) * 2 - 1,
+      -((clientY - r.top) / r.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+    let best: { x: number; z: number } | null = null;
+    let bd = 1.4;
+    for (const u of s.army.units) {
+      if (u.side !== 'pirate') continue;
+      const d = this.raycaster.ray.distanceToPoint(
+        new THREE.Vector3(u.x, groundY(u.x, u.z) + 0.9, u.z),
+      );
+      if (d < bd) {
+        bd = d;
+        best = { x: u.x, z: u.z };
+      }
+    }
+    return best;
+  }
+
   // ---------------- 상태 동기화 ----------------
 
   private bubbleMaterial(item: ItemId, count: number): THREE.SpriteMaterial {
@@ -719,6 +1084,7 @@ export class FarmScene {
   }
 
   sync(s: GameState): void {
+    this.state = s;
     const night = isNight(s);
     const byUid = new Map<number, Building>();
     for (const b of s.buildings) byUid.set(b.uid, b);
@@ -1278,22 +1644,57 @@ export class FarmScene {
     if (k.has('KeyA') || k.has('ArrowLeft')) move.sub(right);
     if (k.has('KeyQ')) this.rotateBy(dt * 1.5);
     if (k.has('KeyE')) this.rotateBy(-dt * 1.5);
-    if (move.lengthSq() > 0) {
-      move.normalize().multiplyScalar(dt * 18);
-      this.camera.position.add(move);
-      this.controls.target.add(move);
-    }
     const tgt = this.controls.target;
-    const cx = THREE.MathUtils.clamp(tgt.x, -HALF - 6, HALF + 6) - tgt.x;
-    const cz = THREE.MathUtils.clamp(tgt.z, -HALF - 9, HALF + 6) - tgt.z;
-    if (cx || cz) {
-      tgt.x += cx;
-      tgt.z += cz;
-      this.camera.position.x += cx;
-      this.camera.position.z += cz;
+    if (this.mode === 'walk') {
+      this.moveHero(dt, move);
+      const want = tmpV.set(this.heroPos.x, this.heroPos.y + 1, this.heroPos.z);
+      const delta = want
+        .clone()
+        .sub(tgt)
+        .multiplyScalar(Math.min(1, dt * 10));
+      tgt.add(delta);
+      this.camera.position.add(delta);
+    } else {
+      this.moveHero(dt, new THREE.Vector3());
+      if (move.lengthSq() > 0) this.focus = null;
+      if (this.focus) {
+        const d = this.focus
+          .clone()
+          .sub(tgt)
+          .setY(0)
+          .multiplyScalar(Math.min(1, dt * 2.5));
+        tgt.add(d);
+        this.camera.position.add(d);
+        if (d.lengthSq() < 1e-4) this.focus = null;
+      }
+      if (move.lengthSq() > 0) {
+        move.normalize().multiplyScalar(dt * 18);
+        this.camera.position.add(move);
+        tgt.add(move);
+      }
+      const cx = THREE.MathUtils.clamp(tgt.x, -HALF - 6, HALF + 6) - tgt.x;
+      const cz = THREE.MathUtils.clamp(tgt.z, -HALF - 9, HALF + 14) - tgt.z;
+      if (cx || cz) {
+        tgt.x += cx;
+        tgt.z += cz;
+        this.camera.position.x += cx;
+        this.camera.position.z += cz;
+      }
+      tgt.y = 0;
     }
-    tgt.y = 0;
     this.controls.update();
+    // 주인공
+    this.swingCd = Math.max(0, this.swingCd - dt);
+    if (this.swingT > 0) this.swingT = this.swingT + dt * 3.2 > 1 ? 0 : this.swingT + dt * 3.2;
+    this.hero.group.position.copy(this.heroPos);
+    this.hero.group.rotation.y = this.heroYaw;
+    this.hero.animate(this.elapsed, this.heroWalk, this.swingT);
+    this.npcs.forEach((n, i) => n.animate(this.elapsed + i * 1.7, 0));
+    if (this.state) {
+      this.syncArmy(this.state, dt);
+      this.animateShip(this.state, dt);
+    }
+    this.animateShots(dt);
 
     for (const c of this.clouds) {
       c.position.x += c.userData.speed * dt;

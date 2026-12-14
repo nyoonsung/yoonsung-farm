@@ -28,6 +28,7 @@ import {
   type Weather,
 } from './data.ts';
 import * as G from './game.ts';
+import * as M from './military.ts';
 import { renderIcons } from './icons.ts';
 import type { ToolKind } from './models.ts';
 import { FarmScene, type Quality } from './scene.ts';
@@ -121,6 +122,11 @@ let saveTimer = 0;
 let panelUid: number | null = null;
 
 const farm = new FarmScene($('world'), icons);
+function worldToScreen(x: number, z: number, h = 1.6): { x: number; y: number } {
+  const v = new THREE.Vector3(x, h, z).project(farm.camera);
+  const r = farm.renderer.domElement.getBoundingClientRect();
+  return { x: r.left + (v.x * 0.5 + 0.5) * r.width, y: r.top + (-v.y * 0.5 + 0.5) * r.height };
+}
 $('loading').hidden = true;
 
 // ---------- 알림 · 떠오르는 글자 · 날아가는 아이콘 ----------
@@ -278,6 +284,64 @@ function handleEvents(
         confetti();
         toast(`축제 대성공! +${fmt(e.reward)} 코인`, 'good', icons.star, 3000);
         break;
+      case 'raidwarn':
+        farm.focusOn(Math.cos(e.angle) * 22, Math.sin(e.angle) * 22);
+        toast(
+          `🏴 해적선이 나타났어요! ${M.RAID_WARN}초 뒤 상륙해요 — 성벽·망루로 막아요`,
+          'bad',
+          undefined,
+          4200,
+        );
+        break;
+      case 'raidstart':
+        toast(
+          `해적 ${e.count}명 상륙! ${farm.mode === 'walk' ? 'Space로 칼을 휘둘러요' : '해적을 클릭해 까마귀로 쪼거나 V로 직접 싸워요'}`,
+          'bad',
+          undefined,
+          3200,
+        );
+        break;
+      case 'raidend':
+        if (e.won) confetti();
+        openModal(
+          `<div class="hero sicon">${e.won ? '🏰' : '🏴'}</div><h2>${e.won ? '영지를 지켜 냈어요!' : '해적이 물러갔어요'}</h2>
+           <p>${e.won ? '해적을 모두 물리쳤어요.' : `해적에게 ${fmt(e.lost)}코인을 빼앗겼어요. 성벽을 쌓으면 약탈을 막을 수 있어요.`}</p>
+           <div class="stats"><div><b>${e.killed}</b><span>물리친 해적</span></div><div><b>${fmt(e.reward)}</b><span>보상 코인</span></div><div><b>${state.army.wave}</b><span>다음 침략 단계</span></div></div>
+           <div class="buttons"><button class="btn orange" data-close>좋아요</button></div>`,
+          bindClose,
+        );
+        break;
+      case 'arrow':
+        farm.effectShot(e.fx, e.fz, e.tx, e.tz, e.cannon);
+        break;
+      case 'unitdown': {
+        farm.effectDown(e.x, e.z, e.side);
+        if (e.side === 'soldier') toast('병사 한 명이 쓰러졌어요', 'bad', undefined, 1800);
+        if (e.loot > 0) {
+          const p = worldToScreen(e.x, e.z);
+          floatAt(p.x, p.y, `${ico(icons.coin)}+${fmt(e.loot)} 되찾음`);
+        }
+        break;
+      }
+      case 'loot': {
+        const p = worldToScreen(e.x, e.z);
+        floatAt(p.x, p.y, `${ico(icons.coin)}-${fmt(e.amount)}`);
+        toast(
+          `해적이 ${fmt(e.amount)}코인을 훔쳐 달아나요! 쫓아가 물리치면 되찾아요`,
+          'bad',
+          undefined,
+          2600,
+        );
+        break;
+      }
+      case 'wallhit':
+        farm.effectHit(e.x, e.z);
+        break;
+      case 'herohit': {
+        const p = worldToScreen(e.x, e.z);
+        floatAt(p.x, p.y, e.count > 1 ? `명중 ×${e.count}!` : '명중!');
+        break;
+      }
       case 'discover':
         if (e.item !== 'golden')
           toast(`도감에 새로 등록: ${ITEMS[e.item].name}`, 'good', icons.item[e.item]);
@@ -413,12 +477,27 @@ function showBuilding(uid: number): void {
   const upCost = def.upgrade[b.level - 1];
   const out = Object.entries(b.out) as [ItemId, number][];
   const radius = G.effectRadius(b);
+  const ts = M.towerStats(b);
   const radiusText = radius
     ? `<p class="small">영향 범위: 주변 ${radius * 2 + 1}×${radius * 2 + 1}칸</p>`
-    : '';
+    : ts
+      ? `<p class="small">사거리 ${ts.range}m · 공격력 ${ts.dmg}${ts.splash ? ' · 범위 공격' : ''} · ${ts.cd}초마다</p>`
+      : b.type === 'barracks'
+        ? `<p class="small">병사 ${b.level * 2}명 · 침략 때 해적이 오는 쪽으로 나가 싸워요</p>`
+        : b.type === 'wall'
+          ? `<p class="small">성벽 내구도 +${80 * b.level} (전체 ${Math.round(state.army.wallHp)}/${M.wallMax(state)})</p>`
+          : '';
   let upText = '';
   if (def.upgrade.length) {
-    const what = def.recipes.length ? '생산 20% 빨라짐 · 보관 +2' : '영향 범위 확대';
+    const what = def.recipes.length
+      ? '생산 20% 빨라짐 · 보관 +2'
+      : def.category === 'military'
+        ? b.type === 'barracks'
+          ? '병사 +2'
+          : b.type === 'wall'
+            ? '내구도 +80'
+            : '공격력 증가'
+        : '영향 범위 확대';
     upText = upCost
       ? `<div class="upgrade"><div><b>${b.level + 1}단계로 업그레이드</b><span>${what}</span></div><button class="btn green small-btn" data-upgrade ${state.coins < upCost ? 'disabled' : ''}>${ico(icons.coin)}${fmt(upCost)}</button></div>`
       : '<div class="upgrade"><div><b>최고 단계</b><span>더 이상 업그레이드할 수 없어요</span></div></div>';
@@ -460,6 +539,111 @@ function showBuilding(uid: number): void {
     true,
   );
   panelUid = uid;
+}
+
+// ---------- 까마귀 모드 · 걷기 모드 ----------
+const MODE_SVG = {
+  crow: '<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="15" fill="#3a3f4a"/><path d="M6 18c4-1 6-5 10-5s7 3 10 2c-2 3-5 4-8 4l-2 4-2-4c-3 0-6 0-8-1z" fill="#111"/><circle cx="20" cy="14.5" r="1.2" fill="#fff"/><path d="M23 15l4 1-4 1z" fill="#f2a33a"/></svg>',
+  walk: '<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="15" fill="#fff8e7"/><circle cx="16" cy="11" r="4.5" fill="#f2c9a5"/><path d="M10 9.5h12l-1.5-3h-9z" fill="#d9b25e"/><path d="M11 25l2-7h6l2 7" fill="none" stroke="#6b4a2a" stroke-width="2.4" stroke-linecap="round"/><rect x="12" y="15" width="8" height="5" rx="2" fill="#5f8f3e"/></svg>',
+};
+function renderMode(): void {
+  const walk = farm.mode === 'walk';
+  $('mode-icon').innerHTML = walk ? MODE_SVG.walk : MODE_SVG.crow;
+  $('mode-name').textContent = walk ? '걷기 모드' : '까마귀 모드';
+  $('mode-btn').classList.toggle('walk', walk);
+}
+function toggleMode(): void {
+  farm.setMode(farm.mode === 'walk' ? 'crow' : 'walk');
+  renderMode();
+  toast(
+    farm.mode === 'walk'
+      ? '걷기 모드: WASD로 걷고 Shift로 달려요. 남쪽 시장에선 더 비싸게 팔아요!'
+      : '까마귀 모드: 하늘에서 농장 전체를 내려다봐요',
+    'info',
+    icons.villager[GUIDE_FACE],
+    2600,
+  );
+}
+$('mode-btn').addEventListener('click', toggleMode);
+
+function heroStrike(): void {
+  const at = farm.heroSwing();
+  if (!at) return;
+  handleEvents(M.heroAttack(state, at.x, at.z, M.heroPower(state), 1.6));
+}
+
+/** 걷기 모드에서 앞 칸과 상호작용: 건물 창 열기 / 작물 수확 / 시장. */
+function interact(): void {
+  if (farm.heroPlace() === 'market') {
+    setTab('storage');
+    toast(
+      `시장 상인: "어서 오세요! 여기선 ${MARKET_BONUS * 100}% 더 쳐 드려요"`,
+      'good',
+      icons.villager[4],
+    );
+    return;
+  }
+  const t = farm.heroTile();
+  if (!t) return;
+  const b = G.buildingAt(state, t.x, t.z);
+  if (b) return showBuilding(b.uid);
+  const tile = G.tileAt(state, t.x, t.z);
+  if (tile?.crop && tile.crop.growth >= 1) {
+    const r = G.harvest(state, t.x, t.z);
+    if (r.ok) handleEvents(r.events, t);
+    else toast(r.reason, 'bad');
+  }
+}
+
+const MARKET_BONUS = 0.15;
+let atMarket = false;
+function updateWalk(): void {
+  const here = farm.mode === 'walk' && farm.heroPlace() === 'market';
+  if (here !== atMarket) {
+    atMarket = here;
+    G.setMarketBonus(here ? MARKET_BONUS : 0);
+    resetSigs();
+    if (here)
+      toast(
+        `시장에 왔어요! 지금 팔면 판매가 +${MARKET_BONUS * 100}%`,
+        'good',
+        icons.villager[4],
+        2600,
+      );
+  }
+  const hint = $('walk-hint');
+  let text = '';
+  if (farm.mode === 'walk') {
+    if (state.army.raid?.phase === 'fight')
+      text = '<kbd>Space</kbd>칼 휘두르기 · <kbd>Shift</kbd>달리기';
+    else if (here) text = '<kbd>F</kbd>시장에서 팔기 (판매가 +15%)';
+    else {
+      const t = farm.heroTile();
+      const b = t && G.buildingAt(state, t.x, t.z);
+      const tile = t && G.tileAt(state, t.x, t.z);
+      if (b) text = `<kbd>F</kbd>${BUILDINGS[b.type].name} 살펴보기`;
+      else if (tile?.crop && tile.crop.growth >= 1) text = '<kbd>F</kbd>수확하기';
+    }
+  }
+  if (hint.innerHTML !== text) hint.innerHTML = text;
+  hint.hidden = !text;
+}
+
+function renderRaid(): void {
+  const r = state.army.raid;
+  const el = $('raid');
+  if (!r) {
+    el.hidden = true;
+    return;
+  }
+  const pirates = state.army.units.filter((u) => u.side === 'pirate').length;
+  const max = M.wallMax(state);
+  const html =
+    r.phase === 'coming'
+      ? `<b>🏴 해적선 접근! ${Math.ceil(r.t)}초 뒤 상륙</b><span>${r.wave}차 침략 · 해적 ${M.raidStrength(r.wave, state.level).count}명</span>`
+      : `<b>⚔ 해적과 전투 중 · 남은 해적 ${pirates}명</b><span>물리친 해적 ${r.killed} · ${max ? `성벽 ${Math.round(state.army.wallHp)}/${max}` : '성벽 없음 — 약탈 위험!'}</span>${max ? `<div class="wallbar"><i style="width:${(state.army.wallHp / max) * 100}%"></i></div>` : ''}`;
+  if (el.innerHTML !== html) el.innerHTML = html;
+  el.hidden = false;
 }
 
 // ---------- 설정 ----------
@@ -563,7 +747,7 @@ function harvestEverything(): void {
   renderTools();
 }
 $('harvest-all').addEventListener('click', harvestEverything);
-$('home-btn').addEventListener('click', () => farm.resetCamera());
+$('home-btn').addEventListener('click', () => farm.setMode(farm.mode));
 
 function showMenu(): void {
   const st = state.stats;
@@ -707,7 +891,13 @@ window.addEventListener('keydown', (e) => {
   if (n >= 1 && n <= TOOLS.length) setTool(TOOLS[n - 1].id);
   if (e.code === 'KeyP') setSpeed(speed === 0 ? 1 : 0);
   if (e.code === 'KeyH') harvestEverything();
-  if (e.code === 'KeyR') farm.resetCamera();
+  if (e.code === 'KeyR') farm.setMode(farm.mode);
+  if (e.code === 'KeyV') toggleMode();
+  if (e.code === 'Space' && farm.mode === 'walk') {
+    e.preventDefault();
+    heroStrike();
+  }
+  if (e.code === 'KeyF' && farm.mode === 'walk') interact();
 });
 
 function setSpeed(v: number): void {
@@ -846,6 +1036,13 @@ let lastCell = '';
 const canvas = farm.renderer.domElement;
 canvas.addEventListener('pointerdown', (e) => {
   if (!started || modalOpen || e.button !== 0) return;
+  const pirate = farm.pickPirate(e.clientX, e.clientY);
+  if (pirate) {
+    // 까마귀 모드: 해적을 쪼아요
+    handleEvents(M.heroAttack(state, pirate.x, pirate.z, 6 + state.level * 0.3, 1.2));
+    farm.effectHit(pirate.x, pirate.z);
+    return;
+  }
   pointerDown = true;
   const c = farm.pick(e.clientX, e.clientY);
   if (!c) return;
@@ -982,9 +1179,9 @@ function refreshHover(): void {
 }
 
 // ---------- 패널 ----------
-const lastSig = { orders: '', inv: '', goals: '', ship: '' };
+const lastSig = { orders: '', inv: '', goals: '', ship: '', defense: '' };
 function resetSigs(): void {
-  lastSig.orders = lastSig.inv = lastSig.goals = lastSig.ship = '';
+  lastSig.orders = lastSig.inv = lastSig.goals = lastSig.ship = lastSig.defense = '';
 }
 
 /** 게임 안 시간으로 남은 시간 표시. */
@@ -1067,6 +1264,27 @@ function renderStorage(): string {
       : '<div class="empty">아직 창고가 비어 있어요</div>') +
     `<p class="market-note">많이 팔수록 그날 값이 조금씩 내려가요. 제철이 아닌 작물은 30% 비싸게 팔려요. 아름다움 보너스 +${Math.round(G.beautyBonus(state) * 100)}%.</p>`
   );
+}
+
+function renderDefense(): string {
+  const a = state.army;
+  if (state.level < M.RAID_LEVEL)
+    return `<div class="defense"><h4>영지 방어 <span>레벨 ${M.RAID_LEVEL}부터</span></h4><p>레벨 ${M.RAID_LEVEL}이 되면 바다에서 해적이 쳐들어와요. 성을 짓고 성벽·망루·병영으로 영지를 지켜요.</p></div>`;
+  const cd = M.raidCountdown(state);
+  const when = a.raid
+    ? a.raid.phase === 'coming'
+      ? `해적선 접근 중 ${Math.ceil(a.raid.t)}초`
+      : '전투 중!'
+    : cd !== null
+      ? `다음 침략까지 약 ${Math.max(1, Math.round((cd / DAY_LENGTH) * 24))}시간`
+      : '';
+  const towers = state.buildings.filter((b) => b.type === 'tower' || b.type === 'cannon').length;
+  const rank = ['작은 마을', '마을', '성읍', '왕국'][
+    Math.min(3, state.buildings.find((b) => b.type === 'castle')?.level ?? 0)
+  ];
+  return `<div class="defense"><h4>${rank} 방어 · ${a.wave}차 <span>${when}</span></h4>
+    <div class="grid4"><div><b>${Math.round(a.wallHp)}/${M.wallMax(state)}</b><span>성벽</span></div><div><b>${M.soldierCount(state)}</b><span>병사</span></div><div><b>${towers}</b><span>망루·대포</span></div><div><b>${M.defensePower(state)}</b><span>방어력</span></div></div>
+    <p>${M.hasCastle(state) ? '해적은 성벽부터 부숴요. 성벽이 버티는 동안엔 약탈당하지 않아요.' : '건설(6) → <b>성·군사</b>에서 먼저 <b>성</b>을 지어요.'} 다음 침략: 해적 ${M.raidStrength(a.wave, state.level).count}명</p></div>`;
 }
 
 function renderGoals(claim: ReturnType<typeof G.claimableAchievements>): string {
@@ -1157,6 +1375,19 @@ function renderPanels(): void {
     gb.classList.add('ready');
     $('goals').innerHTML = renderGoals(claim);
   }
+  const defSig = JSON.stringify([
+    state.level,
+    Math.round(state.army.wallHp),
+    state.army.wave,
+    state.army.raid?.phase,
+    Math.ceil(state.army.raid?.t ?? 0),
+    Math.round((M.raidCountdown(state) ?? 0) / 6),
+    state.buildings.length,
+  ]);
+  if (defSig !== lastSig.defense) {
+    lastSig.defense = defSig;
+    $('defense').innerHTML = renderDefense();
+  }
 }
 
 $('side').addEventListener('click', (e) => {
@@ -1240,6 +1471,12 @@ function currentTip(): string {
   if (s.tiles.some((t) => t.crop?.withered))
     return '시든 작물은 <b>수확(1)</b> 도구로 눌러 치워요.';
   if (G.storageFree(s) < 10) return '창고가 거의 찼어요! <b>창고</b> 탭에서 팔거나 넓혀요.';
+  if (s.army.raid?.phase === 'fight')
+    return farm.mode === 'walk'
+      ? '해적에게 다가가 <b>Space</b>로 칼을 휘둘러요! <b>Shift</b>로 달릴 수 있어요.'
+      : '해적을 <b>클릭</b>하면 까마귀가 쪼아요. <b>V</b>를 눌러 직접 싸울 수도 있어요!';
+  if (s.level >= M.RAID_LEVEL && !M.hasCastle(s))
+    return '곧 <b>해적</b>이 쳐들어와요! <b>건설(6) → 성·군사</b>에서 성과 성벽을 지어요.';
   if (s.level >= 6) return '';
   const crops = s.tiles.filter((t) => t.crop);
   const ready = crops.some((t) => t.crop && t.crop.growth >= 1);
@@ -1268,7 +1505,8 @@ function start(fresh: boolean): void {
   $('title').classList.add('out');
   setTimeout(() => ($('title').hidden = true), 520);
   for (const id of ['hud-left', 'hud-right', 'side', 'toolbar']) $(id).hidden = false;
-  farm.resetCamera();
+  farm.setMode('crow');
+  renderMode();
   applySettings();
   renderTools();
   setSpeed(1);
@@ -1316,7 +1554,10 @@ farm.renderer.setAnimationLoop(() => {
     return;
   }
   // 건물 창을 열어 두는 동안에도 생산은 계속된다 (다른 창은 일시정지)
-  if (speed > 0 && (!modalOpen || panelUid !== null)) handleEvents(G.tick(state, dt * speed));
+  if (speed > 0 && (!modalOpen || panelUid !== null)) {
+    handleEvents(G.tick(state, dt * speed));
+    handleEvents(M.tickArmy(state, dt * speed));
+  }
   farm.sync(state);
   farm.render(dt);
   refreshHover();
@@ -1326,6 +1567,8 @@ farm.renderer.setAnimationLoop(() => {
     uiTimer = 0;
     renderTop();
     renderPanels();
+    renderRaid();
+    updateWalk();
     const ready = G.readyCount(state);
     if (ready !== readyShown) {
       readyShown = ready;
@@ -1382,6 +1625,8 @@ if (new URLSearchParams(location.search).has('qa')) {
       renderTools,
       harvestEverything,
       settings,
+      M,
+      toggleMode,
     },
   });
 }

@@ -70,6 +70,9 @@
         </button>
       </div>
       <span class="fps" id="fps" hidden>60 FPS</span>
+      <button class="mode-btn" id="mode-btn" title="까마귀 모드 ↔ 걷기 모드 (V)">
+        <span class="mi" id="mode-icon"></span><b id="mode-name">까마귀 모드</b>
+      </button>
       <button class="round" id="home-btn" title="카메라 처음 위치로 (R)" aria-label="카메라 초기화">
         <svg viewBox="0 0 20 20"><path d="M10 3l7 6.2V17h-4.6v-4.6H7.6V17H3V9.2z" /></svg>
       </button>
@@ -95,9 +98,14 @@
         <div id="orders"></div>
       </div>
       <div class="tab-body" id="tab-storage" hidden><div id="inventory"></div></div>
-      <div class="tab-body" id="tab-goals" hidden><div id="goals"></div></div>
+      <div class="tab-body" id="tab-goals" hidden>
+        <div id="defense"></div>
+        <div id="goals"></div>
+      </div>
     </aside>
 
+    <div id="raid" hidden></div>
+    <div id="walk-hint" hidden></div>
     <div id="guide" hidden>
       <img id="guide-face" alt="" />
       <p id="guide-text"></p>
@@ -143,6 +151,7 @@
           <li><b>오른쪽 드래그</b> 회전 · <b>휠</b> 확대 · <b>WASD</b> 이동</li>
           <li><b>1~7</b> 도구 · <b>H</b> 모두 거두기 · <b>P</b> 일시정지</li>
           <li><b>Q/E</b> 회전 · <b>R</b> 카메라 초기화</li>
+          <li><b>V</b> 걷기 모드 · <b>Space</b> 칼 휘두르기 · <b>F</b> 상호작용</li>
         </ul>
       </div>
       <p class="loading" id="loading">농장을 준비하는 중…</p>

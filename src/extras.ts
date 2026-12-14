@@ -2,6 +2,7 @@
 // models.ts와 서로 불러오므로 이 파일의 최상위에서는 models.ts 함수를 호출하지 않는다 (모두 함수 안에서만).
 
 import * as THREE from 'three';
+import { createMilitaryBuilding } from './army3d.ts';
 import { dyn } from './batch.ts';
 import type { BuildingId, CropId, ItemId } from './data.ts';
 import { ITEMS } from './data.ts';
@@ -1077,7 +1078,7 @@ export function createBuildingExtra(type: BuildingId): BuildingModel | null {
       break;
     }
     default:
-      return null;
+      return createMilitaryBuilding(type);
   }
   return { group: g, animate };
 }
