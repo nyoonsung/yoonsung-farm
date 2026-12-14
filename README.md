@@ -90,6 +90,7 @@ node scripts/online-shots.mjs                        # 두 브라우저로 가�
 
 ### 바로가기 링크 · 자동 농사 로봇
 
+- 시작 화면에 **로그인 · 회원가입** 버튼이 있어요. 로그인돼 있으면 이름(과 로봇 보유 여부)이 보이고 거기서 로그아웃도 돼요.
 - `…workers.dev/join` → 바로 **회원가입** 창, `…workers.dev/login` → 바로 **로그인** 창 (`?signup`, `?login`도 같음).
 - **첫 번째로 가입한 계정**은 **자동 농사 로봇**을 받아요. 주문·화물선에 필요한 작물을 골라 심고, 물 주고, 거두고,
   납품하고, 창고가 차면 남는 걸 팔아요. 까마귀·벌레도 처리하고, 해적이 오면 레이저로 수비해요.
@@ -159,4 +160,5 @@ node scripts/fun-shots.mjs       # 콤보·황금 나비·유성우·무지개·
 node scripts/fold-shots.mjs      # 창 접기
 node scripts/lamp-shots.mjs      # 가로등 밤 화면
 node scripts/robot-shots.mjs     # /join 가입 → 첫 계정 로봇 (빈 로컬 서버에서)
+node scripts/title-shots.mjs     # 시작 화면 로그인·회원가입
 ```

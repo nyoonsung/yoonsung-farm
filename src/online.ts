@@ -22,6 +22,10 @@ export interface OnlineCtx {
   face: string;
   /** 계정 특전이 바뀔 때 (첫 번째 계정 = 자동 농사 로봇) */
   onPerks(robot: boolean): void;
+  /** 로그인·가입이 끝나고 어느 농장으로 할지까지 정해졌을 때 */
+  afterLogin(): void;
+  /** 로그인 상태가 바뀔 때 (시작 화면 갱신용) */
+  onAccount(): void;
 }
 
 interface Player {
@@ -101,6 +105,17 @@ export class Online {
     return data;
   }
 
+  /** 로그아웃 (시작 화면에서). */
+  async logout(): Promise<void> {
+    await this.upload();
+    try {
+      await this.api('/logout', { method: 'POST' });
+    } catch {
+      /* 무시 */
+    }
+    this.forget();
+  }
+
   /** 서버가 있는지 확인하고, 저장된 로그인이 있으면 이어서 접속한다. */
   async init(): Promise<void> {
     try {
@@ -147,6 +162,7 @@ export class Online {
   }
 
   private renderBtn(): void {
+    this.ctx.onAccount();
     const n = this.players.length;
     this.btn.innerHTML = this.name
       ? `<span class="dot"></span><b>${n}명 접속</b>${this.mailCount ? `<em>${this.mailCount}</em>` : ''}`
@@ -329,6 +345,7 @@ export class Online {
       await this.upload();
       c.closeModal();
       c.toast(`${name}님, 환영해요! 이제 농장이 서버에도 저장돼요`, 'good', c.face, 3000);
+      c.afterLogin();
       return;
     }
     const desc = (s: G.GameState) => `레벨 ${s.level} · ${s.day}일차 · ${c.fmt(s.coins)}코인`;
@@ -345,11 +362,13 @@ export class Online {
           c.setState(remote as G.GameState);
           c.closeModal();
           c.toast('서버 농장을 불러왔어요', 'good', c.face);
+          c.afterLogin();
         });
         card.querySelector('[data-use=local]')?.addEventListener('click', () => {
           void this.upload();
           c.closeModal();
           c.toast('이 기기 농장을 서버에 저장했어요', 'good', c.face);
+          c.afterLogin();
         });
       },
     );

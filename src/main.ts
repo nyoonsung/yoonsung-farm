@@ -1832,7 +1832,34 @@ online = new Online({
     }
     renderRobotBtn();
   },
+  afterLogin: () => {
+    if (!started) start(false);
+  },
+  onAccount: () => renderTitleAccount(),
 });
+
+/** 시작 화면: 로그인·회원가입 버튼, 또는 로그인된 이름. */
+function renderTitleAccount(): void {
+  const el = $('title-account');
+  if (!online?.available) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = online.name
+    ? `<p class="who">🧑‍🌾 ${esc(online.name)}님으로 로그인됨${online.robot ? ' · 🤖 로봇 보유' : ''}</p>
+       <p>이어하기를 누르면 서버에 저장된 농장으로 시작해요 · <a href="#" data-logout>로그아웃</a></p>`
+    : `<div class="row2"><button class="btn green" data-auth="login">로그인</button><button class="btn ghost" data-auth="signup">회원가입</button></div>
+       <p>로그인하면 농장이 서버에 저장되고, 친구와 만나 거래할 수 있어요</p>`;
+  el.querySelectorAll<HTMLElement>('[data-auth]').forEach((b) =>
+    b.addEventListener('click', () => online?.showLogin(b.dataset.auth as 'login' | 'signup')),
+  );
+  el.querySelector('[data-logout]')?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    await online?.logout();
+    toast('로그아웃했어요', 'info');
+  });
+}
 
 // 회원가입 · 로그인 바로가기 링크: /join, /login, ?signup, ?login
 const authLink =
@@ -1842,8 +1869,8 @@ const authLink =
       ? 'login'
       : null;
 void online.init().then(() => {
+  renderTitleAccount();
   if (!authLink) return;
-  if (!started) start(!loadSave());
   if (!online?.available) {
     toast('로그인·회원가입은 Cloudflare 주소에서만 할 수 있어요', 'bad', undefined, 3500);
     return;

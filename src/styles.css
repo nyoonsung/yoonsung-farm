@@ -805,7 +805,7 @@ img {
     transform 0.2s;
   pointer-events: none;
   white-space: nowrap;
-  z-index: 9;
+  z-index: 45;
 }
 #toast img {
   width: 30px;
@@ -832,7 +832,7 @@ img {
   display: grid;
   place-items: center;
   background: rgba(40, 25, 10, 0.4);
-  z-index: 20;
+  z-index: 40;
   backdrop-filter: blur(2px);
 }
 .modal-card {
@@ -2262,4 +2262,40 @@ img {
   .robot-btn b {
     display: none;
   }
+}
+
+/* ---------- 시작 화면 계정 ---------- */
+.title-account {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  margin: 14px auto 0;
+  padding: 12px 18px;
+  border-radius: 18px;
+  background: rgba(255, 249, 234, 0.9);
+  box-shadow: var(--shadow);
+}
+.title-account .row2 {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+.title-account .btn {
+  min-width: 120px;
+}
+.title-account p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--soft);
+}
+.title-account .who {
+  font: 400 16px var(--display);
+  color: var(--ink);
+}
+.title-account a {
+  color: var(--soft);
+  font-size: 13px;
 }
