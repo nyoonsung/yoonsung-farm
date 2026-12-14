@@ -601,3 +601,104 @@ export function createRainbow(): THREE.Mesh {
   m.renderOrder = 3;
   return m;
 }
+
+// ==================== 자동 농사 로봇 ====================
+export function createRobot(): {
+  group: THREE.Group;
+  animate(t: number, moving: number, busy: boolean): void;
+} {
+  const g = new THREE.Group();
+  const body = new THREE.Group();
+  const shell = mat(0xf4f1e8, { flatShading: false, roughness: 0.35, metalness: 0.2 });
+  const trim = mat(0xf2a33a, { flatShading: false, roughness: 0.4 });
+  const dark = mat(0x2f3540, { flatShading: false });
+  // 떠 있는 바퀴 받침
+  g.add(mesh(new THREE.CylinderGeometry(0.42, 0.48, 0.16, 20), dark, 0, 0.12, 0));
+  const glow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.5, 24).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({
+      color: 0x6fe3ff,
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+    }),
+  );
+  glow.position.y = 0.03;
+  g.add(glow);
+  body.position.y = 0.25;
+  body.add(mesh(new THREE.CapsuleGeometry(0.36, 0.35, 6, 18), shell, 0, 0.45, 0));
+  body.add(mesh(new THREE.TorusGeometry(0.37, 0.05, 8, 24), trim, 0, 0.42, 0).rotateX(Math.PI / 2));
+  body.add(mesh(new THREE.BoxGeometry(0.26, 0.18, 0.05), dark, 0, 0.5, 0.36));
+  const light = new THREE.MeshStandardMaterial({
+    color: 0x6fe3ff,
+    emissive: 0x3fd0ff,
+    emissiveIntensity: 1.6,
+  });
+  body.add(mesh(new THREE.SphereGeometry(0.035, 8, 6), light, -0.06, 0.52, 0.39));
+  body.add(
+    mesh(
+      new THREE.SphereGeometry(0.035, 8, 6),
+      mat(0x8fe36b, { emissive: 0x5fd03f, emissiveIntensity: 1.4 }),
+      0.06,
+      0.52,
+      0.39,
+    ),
+  );
+  // 팔
+  const arms: THREE.Group[] = [];
+  for (const sd of [-1, 1]) {
+    const arm = new THREE.Group();
+    arm.position.set(sd * 0.42, 0.62, 0);
+    arm.add(mesh(new THREE.CapsuleGeometry(0.07, 0.25, 4, 8), shell, 0, -0.18, 0));
+    arm.add(mesh(new THREE.SphereGeometry(0.09, 10, 8), trim, 0, -0.36, 0));
+    arms.push(arm);
+    body.add(arm);
+  }
+  // 머리: 유리 돔 + 큰 눈
+  const head = new THREE.Group();
+  head.position.y = 1.05;
+  head.add(mesh(new THREE.SphereGeometry(0.33, 20, 14), shell, 0, 0, 0));
+  head.add(mesh(new THREE.SphereGeometry(0.3, 20, 12, -0.9, 1.8, 0.7, 1.3), dark, 0, 0, 0.04));
+  const eyeMat = new THREE.MeshStandardMaterial({
+    color: 0x9ff2ff,
+    emissive: 0x5fe8ff,
+    emissiveIntensity: 2,
+  });
+  const eyes = [-0.1, 0.1].map((x) => {
+    const e = mesh(new THREE.CapsuleGeometry(0.035, 0.07, 4, 8), eyeMat, x, 0.02, 0.31);
+    head.add(e);
+    return e;
+  });
+  head.add(mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.25, 6), dark, 0, 0.42, 0));
+  const ball = mesh(
+    new THREE.SphereGeometry(0.06, 10, 8),
+    new THREE.MeshStandardMaterial({ color: 0xff6b5b, emissive: 0xff3b2b, emissiveIntensity: 2 }),
+    0,
+    0.56,
+    0,
+  );
+  head.add(ball);
+  for (const sd of [-1, 1])
+    head.add(
+      mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.06, 12), trim, sd * 0.33, 0, 0).rotateZ(
+        Math.PI / 2,
+      ),
+    );
+  body.add(head);
+  g.add(body);
+  return {
+    group: g,
+    animate(t, moving, busy) {
+      body.position.y = 0.25 + Math.sin(t * 3) * 0.05;
+      body.rotation.x = moving * 0.18;
+      head.rotation.y = Math.sin(t * 0.7) * 0.35 * (1 - moving);
+      arms[0].rotation.x = busy ? -1.2 + Math.sin(t * 18) * 0.5 : Math.sin(t * 6) * 0.3 * moving;
+      arms[1].rotation.x = busy ? -1.2 - Math.sin(t * 18) * 0.5 : -Math.sin(t * 6) * 0.3 * moving;
+      const blink = Math.sin(t * 0.9) > 0.97 ? 0.15 : 1;
+      for (const e of eyes) e.scale.y = blink;
+      (ball.material as THREE.MeshStandardMaterial).emissiveIntensity =
+        Math.sin(t * 5) > 0 ? 2.4 : 0.4;
+      (glow.material as THREE.MeshBasicMaterial).opacity = 0.35 + Math.sin(t * 4) * 0.15;
+    },
+  };
+}

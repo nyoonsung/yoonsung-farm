@@ -129,6 +129,16 @@ export class Hub extends DurableObject<Env> {
     return rows[0] ?? null;
   }
 
+  /** 첫 번째로 가입한 계정 (자동 농사 로봇을 받는다). */
+  private ownerName(): string | null {
+    return (
+      (this.one('SELECT name FROM users ORDER BY created, rowid LIMIT 1')?.name as string) ?? null
+    );
+  }
+  private perks(name: string) {
+    return { robot: this.ownerName()?.toLowerCase() === name.toLowerCase() };
+  }
+
   private userFromToken(token: string | null): string | null {
     if (!token) return null;
     const row = this.one('SELECT name, expires FROM sessions WHERE token = ?', token);
@@ -264,7 +274,7 @@ export class Hub extends DurableObject<Env> {
       if (path === '/online') return json({ players: this.online() });
       if (!me) return err('로그인이 필요해요', 401);
 
-      if (path === '/me') return json({ name: me });
+      if (path === '/me') return json({ name: me, ...this.perks(me) });
       if (path === '/logout' && req.method === 'POST') {
         this.sql.exec('DELETE FROM sessions WHERE token = ?', token);
         return json({ ok: true });
@@ -321,7 +331,7 @@ export class Hub extends DurableObject<Env> {
       hash,
       Date.now(),
     );
-    return json({ name, token: this.newSession(name) });
+    return json({ name, token: this.newSession(name), ...this.perks(name) });
   }
 
   private async login(req: Request): Promise<Response> {
@@ -334,7 +344,7 @@ export class Hub extends DurableObject<Env> {
     if (!row || !safeEqual(hash, row.hash as string))
       return err('이름이나 비밀번호가 맞지 않아요', 401);
     const name = row.name as string;
-    return json({ name, token: this.newSession(name) });
+    return json({ name, token: this.newSession(name), ...this.perks(name) });
   }
 
   private listTrades(me: string): Response {

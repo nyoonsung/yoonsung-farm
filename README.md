@@ -88,6 +88,13 @@ SERVER_RUNNING=1 node scripts/server-check.mjs       # 서버 API 점검
 node scripts/online-shots.mjs                        # 두 브라우저로 가입·거래·우편 클릭 점검
 ```
 
+### 바로가기 링크 · 자동 농사 로봇
+
+- `…workers.dev/join` → 바로 **회원가입** 창, `…workers.dev/login` → 바로 **로그인** 창 (`?signup`, `?login`도 같음).
+- **첫 번째로 가입한 계정**은 **자동 농사 로봇**을 받아요. 주문·화물선에 필요한 작물을 골라 심고, 물 주고, 거두고,
+  납품하고, 창고가 차면 남는 걸 팔아요. 까마귀·벌레도 처리하고, 해적이 오면 레이저로 수비해요.
+  오른쪽 위 🤖 버튼에 지금 하는 일이 보이고, 누르면 켜고 끌 수 있어요. (`src/robot.ts`)
+
 ## 걷기 모드 · 시장
 
 V를 누르면 주인공(안내 캐릭터와 같은 밀짚모자 농부)을 직접 움직여요. 농장 남서쪽 **시장 광장**에 가면
@@ -151,4 +158,5 @@ node scripts/army-shots.mjs      # 성·해적 침략·걷기 모드·시장 스
 node scripts/fun-shots.mjs       # 콤보·황금 나비·유성우·무지개·해적 선장
 node scripts/fold-shots.mjs      # 창 접기
 node scripts/lamp-shots.mjs      # 가로등 밤 화면
+node scripts/robot-shots.mjs     # /join 가입 → 첫 계정 로봇 (빈 로컬 서버에서)
 ```

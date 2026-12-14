@@ -2227,3 +2227,39 @@ img {
     font-size: 44px;
   }
 }
+
+/* ---------- 자동 농사 로봇 ---------- */
+.robot-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 46px;
+  max-width: 200px;
+  padding: 0 14px 0 10px;
+  border: 3px solid #9fb6c9;
+  border-radius: 99px;
+  background: #eef4f8;
+  box-shadow: var(--shadow);
+  font-family: var(--display);
+  color: #5a6b7a;
+}
+.robot-btn.on {
+  border-color: #3fb0d9;
+  background: linear-gradient(#bff0ff, #7fd6f2);
+  color: #12465a;
+}
+.robot-btn .ri {
+  font-size: 22px;
+}
+.robot-btn b {
+  font-weight: 400;
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 600px) {
+  .robot-btn b {
+    display: none;
+  }
+}

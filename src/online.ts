@@ -20,6 +20,8 @@ export interface OnlineCtx {
   place(): string;
   rank(): string;
   face: string;
+  /** 계정 특전이 바뀔 때 (첫 번째 계정 = 자동 농사 로봇) */
+  onPerks(robot: boolean): void;
 }
 
 interface Player {
@@ -54,6 +56,7 @@ type Tab = 'players' | 'market' | 'mail' | 'account';
 export class Online {
   available = false;
   name: string | null = null;
+  robot = false;
   private token: string | null = null;
   private ws: WebSocket | null = null;
   private wsRetry = 0;
@@ -110,8 +113,9 @@ export class Online {
     if (!this.available) return;
     if (this.token) {
       try {
-        const me = await this.api<{ name: string }>('/me');
+        const me = await this.api<{ name: string; robot?: boolean }>('/me');
         this.name = me.name;
+        this.setRobot(!!me.robot);
         this.connect();
         void this.refreshMail();
       } catch {
@@ -121,9 +125,16 @@ export class Online {
     this.renderBtn();
   }
 
+  private setRobot(v: boolean): void {
+    if (v === this.robot) return;
+    this.robot = v;
+    this.ctx.onPerks(v);
+  }
+
   private forget(): void {
     this.token = null;
     this.name = null;
+    this.setRobot(false);
     this.ws?.close();
     this.ws = null;
     try {
@@ -275,11 +286,12 @@ export class Online {
           const btn = form.querySelector('[type=submit]') as HTMLButtonElement;
           btn.disabled = true;
           try {
-            const r = await this.api<{ name: string; token: string }>(`/${mode}`, {
+            const r = await this.api<{ name: string; token: string; robot?: boolean }>(`/${mode}`, {
               method: 'POST',
               body: { name, password },
             });
             await this.loggedIn(r.name, r.token, mode === 'signup');
+            this.setRobot(!!r.robot);
           } catch (er) {
             errEl.textContent = (er as Error).message;
             errEl.hidden = false;

@@ -32,6 +32,7 @@ import {
   createGoldenButterfly,
   createPirateShip,
   createRainbow,
+  createRobot,
   createStall,
   type Character,
 } from './army3d.ts';
@@ -249,6 +250,11 @@ export class FarmScene {
   private ballGeo = new THREE.SphereGeometry(0.22, 10, 8);
   private plazaY = 0;
   private focus: THREE.Vector3 | null = null;
+  private robot = createRobot();
+  private robotBusy = 0;
+  private robotPrev = new THREE.Vector2();
+  private robotWalk = 0;
+  private lasers: { mesh: THREE.Mesh; t: number }[] = [];
   private lightPools: THREE.InstancedMesh;
   private lightPoolMat: THREE.MeshBasicMaterial;
   private lampSpots: THREE.Vector3[] = [];
@@ -488,6 +494,10 @@ export class FarmScene {
     this.ship = createPirateShip();
     this.ship.group.visible = false;
     this.scene.add(this.ship.group);
+    this.robot.group.visible = false;
+    this.robot.group.scale.setScalar(1.25);
+    this.robot.group.traverse((o) => (o.castShadow = true));
+    this.scene.add(this.robot.group);
     this.butterfly.group.scale.setScalar(1.7);
     this.butterfly.group.add(this.butterflyGlow);
     this.butterflyGlow.scale.setScalar(1.6);
@@ -1103,6 +1113,69 @@ export class FarmScene {
       }
     }
     return best;
+  }
+
+  // ---------------- 자동 농사 로봇 ----------------
+
+  /** 로봇 위치를 매 프레임 알려 준다. visible=false면 숨긴다. */
+  setRobot(visible: boolean, x = 0, z = 0): void {
+    const g = this.robot.group;
+    g.visible = visible;
+    if (!visible) return;
+    const dx = x - this.robotPrev.x;
+    const dz = z - this.robotPrev.y;
+    const moving = Math.hypot(dx, dz) > 0.01;
+    this.robotWalk += ((moving ? 1 : 0) - this.robotWalk) * 0.2;
+    if (moving) {
+      const yaw = Math.atan2(dx, dz);
+      let d = yaw - g.rotation.y;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      g.rotation.y += d * 0.25;
+    }
+    this.robotPrev.set(x, z);
+    g.position.set(x, groundY(x, z) + 0.05, z);
+  }
+
+  /** 로봇이 일할 때 (팔을 휘젓는다). */
+  robotWork(): void {
+    this.robotBusy = 0.35;
+  }
+
+  /** 로봇 레이저. */
+  effectLaser(tx: number, tz: number): void {
+    const from = this.robot.group.position.clone().add(new THREE.Vector3(0, 1.3, 0));
+    const to = new THREE.Vector3(tx, groundY(tx, tz) + 0.9, tz);
+    const len = from.distanceTo(to);
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.05, 0.05, len, 6).rotateX(Math.PI / 2).translate(0, 0, len / 2),
+      new THREE.MeshBasicMaterial({
+        color: 0x7ff0ff,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+      }),
+    );
+    beam.position.copy(from);
+    beam.lookAt(to);
+    this.scene.add(beam);
+    this.lasers.push({ mesh: beam, t: 0.22 });
+    this.fx.dust(to, 0x7ff0ff, 8);
+    this.robotWork();
+  }
+
+  private animateRobot(dt: number): void {
+    this.robotBusy = Math.max(0, this.robotBusy - dt);
+    if (this.robot.group.visible)
+      this.robot.animate(this.elapsed, this.robotWalk, this.robotBusy > 0);
+    for (const l of this.lasers) {
+      l.t -= dt;
+      (l.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, l.t / 0.22);
+      if (l.t <= 0) {
+        this.scene.remove(l.mesh);
+        l.mesh.geometry.dispose();
+      }
+    }
+    this.lasers = this.lasers.filter((l) => l.t > 0);
   }
 
   // ---------------- 가로등 불빛 ----------------
@@ -1915,6 +1988,7 @@ export class FarmScene {
       this.animateFun(this.state, dt);
     }
     this.animateShots(dt);
+    this.animateRobot(dt);
 
     for (const c of this.clouds) {
       c.position.x += c.userData.speed * dt;

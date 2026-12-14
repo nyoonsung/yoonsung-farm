@@ -31,6 +31,7 @@ import * as G from './game.ts';
 import * as M from './military.ts';
 import * as F from './fun.ts';
 import { Sound } from './sound.ts';
+import { Robot } from './robot.ts';
 import { renderIcons } from './icons.ts';
 import type { ToolKind } from './models.ts';
 import { Online } from './online.ts';
@@ -136,6 +137,56 @@ let combo = 0;
 let lastHarvestAt = 0;
 let comboTimer = 0;
 let comboPaused = false;
+
+// ---------- 자동 농사 로봇 (첫 번째 계정 특전) ----------
+const robot = new Robot();
+let hasRobot = false;
+try {
+  robot.enabled = localStorage.getItem('yoonsung-farm-robot') !== 'off';
+} catch {
+  /* 기본: 켜짐 */
+}
+function renderRobotBtn(): void {
+  const btn = $('robot-btn');
+  btn.hidden = !hasRobot;
+  btn.classList.toggle('on', robot.enabled);
+  const label = robot.enabled ? robot.doing : '꺼짐';
+  const html = `<span class="ri">🤖</span><b>${esc(label)}</b>`;
+  if (btn.innerHTML !== html) btn.innerHTML = html;
+}
+function toggleRobot(): void {
+  robot.enabled = !robot.enabled;
+  try {
+    localStorage.setItem('yoonsung-farm-robot', robot.enabled ? 'on' : 'off');
+  } catch {
+    /* 무시 */
+  }
+  toast(
+    robot.enabled
+      ? '🤖 자동 농사 로봇 켜짐: 주문 보고 알아서 농사짓고 해적도 막아요'
+      : '🤖 로봇을 쉬게 했어요',
+    'info',
+    undefined,
+    2600,
+  );
+  renderRobotBtn();
+}
+function stepRobot(dt: number): void {
+  if (!hasRobot) {
+    farm.setRobot(false);
+    return;
+  }
+  const st = robot.update(state, dt);
+  farm.setRobot(true, robot.x, robot.z);
+  if (!st) return;
+  if (st.shot) {
+    sound.play('arrow', 1.6);
+    farm.effectLaser(st.shot.tx, st.shot.tz);
+  } else if (st.events.length || st.said) farm.robotWork();
+  comboPaused = true; // 로봇이 거둔 건 콤보로 치지 않는다
+  handleEvents(st.events);
+  comboPaused = false;
+}
 function bumpCombo(): void {
   if (comboPaused) return;
   const t = performance.now();
@@ -701,6 +752,7 @@ function toggleMode(): void {
   );
 }
 $('mode-btn').addEventListener('click', toggleMode);
+$('robot-btn').addEventListener('click', toggleRobot);
 
 function heroStrike(): void {
   const at = farm.heroSwing();
@@ -1766,8 +1818,39 @@ online = new Online({
       : { market: '시장', farm: '농장', wild: '산책 중' }[farm.heroPlace()],
   rank: castleRank,
   face: icons.villager[GUIDE_FACE],
+  onPerks: (v) => {
+    hasRobot = v;
+    if (v && started) {
+      robot.x = 0;
+      robot.z = 3;
+      toast(
+        '🤖 첫 번째 농부 특전! 자동 농사 로봇이 도착했어요. 오른쪽 위 로봇 버튼으로 켜고 끌 수 있어요',
+        'good',
+        undefined,
+        4200,
+      );
+    }
+    renderRobotBtn();
+  },
 });
-void online.init();
+
+// 회원가입 · 로그인 바로가기 링크: /join, /login, ?signup, ?login
+const authLink =
+  /\/join\/?$/.test(location.pathname) || new URLSearchParams(location.search).has('signup')
+    ? 'signup'
+    : /\/login\/?$/.test(location.pathname) || new URLSearchParams(location.search).has('login')
+      ? 'login'
+      : null;
+void online.init().then(() => {
+  if (!authLink) return;
+  if (!started) start(!loadSave());
+  if (!online?.available) {
+    toast('로그인·회원가입은 Cloudflare 주소에서만 할 수 있어요', 'bad', undefined, 3500);
+    return;
+  }
+  if (online.name) toast(`이미 ${online.name}(으)로 로그인돼 있어요`, 'info');
+  else online.showLogin(authLink);
+});
 
 const saved = loadSave();
 if (saved) {
@@ -1814,7 +1897,8 @@ farm.renderer.setAnimationLoop(() => {
     handleEvents(G.tick(state, dt * speed));
     handleEvents(M.tickArmy(state, dt * speed));
     handleEvents(F.tickFun(state, dt * speed));
-  }
+    stepRobot(dt * speed);
+  } else farm.setRobot(hasRobot, robot.x, robot.z);
   farm.sync(state);
   farm.render(dt);
   refreshHover();
@@ -1826,6 +1910,7 @@ farm.renderer.setAnimationLoop(() => {
     renderPanels();
     renderRaid();
     renderFun();
+    renderRobotBtn();
     updateWalk();
     sound.setMood(
       state.army.raid?.phase === 'fight' ? 'battle' : G.isNight(state) ? 'night' : 'day',
@@ -1901,6 +1986,11 @@ if (new URLSearchParams(location.search).has('qa')) {
       settings,
       M,
       F,
+      robot,
+      setRobotPerk: (v: boolean) => {
+        hasRobot = v;
+        renderRobotBtn();
+      },
       toggleMode,
       worldToScreen,
     },
