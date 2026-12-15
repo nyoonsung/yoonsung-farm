@@ -40,16 +40,16 @@ export const hasCastle = (s: GameState) => s.buildings.some((b) => b.type === 'c
 export function wallMax(s: GameState): number {
   let n = 0;
   for (const b of s.buildings) {
-    if (b.type === 'wall') n += 80 * b.level;
-    if (b.type === 'castle') n += 150 * b.level;
+    if (b.type === 'wall') n += 150 * b.level;
+    if (b.type === 'castle') n += 300 * b.level;
   }
   return n;
 }
 
 export function soldierCount(s: GameState): number {
   let n = 0;
-  for (const b of s.buildings) if (b.type === 'barracks') n += b.level * 2;
-  return Math.min(16, n);
+  for (const b of s.buildings) if (b.type === 'barracks') n += b.level * 3;
+  return Math.min(18, n);
 }
 
 export interface TowerStats {
@@ -61,11 +61,11 @@ export interface TowerStats {
 export function towerStats(b: Building): TowerStats | null {
   switch (b.type) {
     case 'tower':
-      return { range: 9 + 2 * b.level, dmg: 7 + 5 * b.level, cd: 1.1, splash: 0 };
+      return { range: 10 + 2 * b.level, dmg: 9 + 8 * b.level, cd: 1, splash: 0 };
     case 'castle':
-      return { range: 11, dmg: 6 + 4 * b.level, cd: 1.4, splash: 0 };
+      return { range: 12 + b.level, dmg: 8 + 6 * b.level, cd: 1.2, splash: 0 };
     case 'cannon':
-      return { range: 22, dmg: 16 + 12 * b.level, cd: 4, splash: 2.8 };
+      return { range: 22, dmg: 25 + 16 * b.level, cd: 3.5, splash: 3 };
     default:
       return null;
   }
@@ -83,14 +83,20 @@ export function defensePower(s: GameState): number {
 
 export const isBossWave = (wave: number) => wave % 3 === 0;
 
+/** 실제 세기 단계: 침략 단계와 레벨 상한 중 작은 쪽 (레벨 50 → 최대 23단계). */
+export const raidTier = (wave: number, level: number) =>
+  Math.min(wave, 3 + Math.floor(level / 2.5));
+
 export function raidStrength(
   wave: number,
   level: number,
 ): { count: number; hp: number; atk: number } {
+  // 침략 단계가 끝없이 세지지 않게, 레벨에 맞춘 상한(tier)까지만 강해진다
+  const tier = raidTier(wave, level);
   return {
-    count: Math.min(14, 3 + Math.floor(wave * 1.3)),
-    hp: Math.round(24 + wave * 9 + level),
-    atk: 3 + wave * 1.5,
+    count: Math.min(12, 3 + Math.floor(tier * 0.6)),
+    hp: Math.round(24 + tier * 7 + level * 0.5),
+    atk: 3 + tier * 0.9,
   };
 }
 
@@ -150,7 +156,7 @@ function nearest(
   return best;
 }
 
-export function scheduleNextRaid(s: GameState, days = 2.2 + rand(s) * 1.3): void {
+export function scheduleNextRaid(s: GameState, days = 4 + rand(s) * 2): void {
   s.army.nextRaidAt = now(s) + DAY_LENGTH * days;
 }
 
@@ -237,9 +243,9 @@ function land(s: GameState, events: GameEvent[]): void {
       side: 'soldier',
       x: px,
       z: pz,
-      hp: 50 + s.level,
+      hp: 60 + s.level * 1.5,
       max: 50 + s.level,
-      atk: 7 + s.level * 0.25,
+      atk: 8 + s.level * 0.4,
       cd: 0,
       state: 'guard',
       loot: 0,
@@ -388,7 +394,8 @@ export function tickArmy(s: GameState, dt: number): GameEvent[] {
       }
     } else if (u.cd <= 0) {
       // 성벽이 없거나 무너졌다: 코인을 훔쳐 달아난다
-      const steal = Math.min(s.coins, Math.round(18 + r.wave * 10 + s.coins * 0.02));
+      const tier = raidTier(r.wave, s.level);
+      const steal = Math.min(s.coins, Math.round(Math.min(600, 18 + tier * 8 + s.coins * 0.01)));
       s.coins -= steal;
       u.loot = steal;
       u.state = 'flee';
@@ -399,15 +406,19 @@ export function tickArmy(s: GameState, dt: number): GameEvent[] {
 
   if (!a.units.some((u) => u.side === 'pirate')) {
     const won = r.lost === 0;
+    const tier = raidTier(r.wave, s.level);
     const reward =
-      Math.round((50 + r.wave * 40) * (r.total ? r.killed / r.total : 0)) * (won ? 2 : 1);
+      Math.round((50 + tier * 40) * (r.total ? r.killed / r.total : 0)) *
+      (won ? 2 : 1) *
+      (won && isBossWave(r.wave) ? 2 : 1);
     if (reward) addCoins(s, reward, events);
-    addXp(s, 20 + r.wave * 15, events);
+    addXp(s, 20 + tier * 15, events);
     if (won) s.stats.raids++;
     events.push({ type: 'raidend', won, reward, lost: r.lost, killed: r.killed });
     a.units = [];
     a.raid = null;
-    a.wave++;
+    // 막아 내야 다음 단계로 (지면 같은 단계가 다시 온다)
+    if (won) a.wave++;
     a.cds = {};
     scheduleNextRaid(s);
   }

@@ -223,6 +223,7 @@ export type BuildingId =
   | 'fountain'
   | 'arch'
   | 'statue'
+  | 'path'
   | 'castle'
   | 'wall'
   | 'tower'
@@ -465,6 +466,7 @@ export const BUILDINGS: Record<BuildingId, BuildingDef> = {
   fountain: b('fountain', '분수', 'decor', 14, 650, '아름다움 +32', [], 0, 32, false),
   arch: b('arch', '꽃 아치', 'decor', 18, 900, '아름다움 +40', [], 0, 40, false),
   statue: b('statue', '황금 동상', 'decor', 28, 2600, '아름다움 +90', [], 0, 90, false),
+  path: b('path', '돌길', 'decor', 1, 5, '걸어 다닐 수 있는 돌길. 아름다움 +1', [], 0, 1, false),
   // 성 · 군사
   castle: b(
     'castle',

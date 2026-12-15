@@ -884,7 +884,10 @@ export class FarmScene {
     if (s) {
       const tx = Math.floor(x / TILE + GRID / 2);
       const tz = Math.floor(z / TILE + GRID / 2);
-      if (tx >= 0 && tz >= 0 && tx < GRID && tz < GRID && s.tiles[tz * GRID + tx].building) {
+      const uid =
+        tx >= 0 && tz >= 0 && tx < GRID && tz < GRID ? s.tiles[tz * GRID + tx].building : null;
+      // 돌길은 밟고 지나갈 수 있다
+      if (uid && s.buildings.find((b) => b.uid === uid)?.type !== 'path') {
         const c = tileCenter(tx, tz);
         if (Math.abs(x - c.x) < 0.85 && Math.abs(z - c.z) < 0.85) return true;
       }

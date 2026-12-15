@@ -41,6 +41,8 @@ export interface RobotStep {
   /** 일한 칸들 (장면 연출용) */
   tiles?: { x: number; z: number }[];
   said?: string;
+  /** 없앤 칸 (장면 연출용) */
+  removed?: { x: number; z: number };
 }
 
 /** 자리 비운 동안 한 일 요약. */
@@ -122,9 +124,10 @@ export class Robot {
     return out;
   }
 
-  /** 건물 자리로 비워 둘 칸인가 (예약했거나, 스프링클러 격자 자리). */
+  /** 밭으로 쓰지 않고 비워 둘 칸인가 (설계도의 돌길, 스프링클러 자리, 건물 자리로 예약). */
   private keepFree(s: G.GameState, t: G.Tile, x: number, z: number): boolean {
     if (t.building) return false;
+    if (P.isPath(x, z)) return true;
     if (this.reserved.has(z * GRID + x)) return true;
     return P.isSlot(x, z) && s.level >= BUILDINGS.sprinkler.unlockLevel;
   }
@@ -262,6 +265,11 @@ export class Robot {
 
   /** 우선순위: 수비 → 까마귀·벌레 → 수확 → 납품 → 치우기·거두기 → 심기 → 개간 → 물·비료 → 잡무 → 팔기. */
   pick(s: G.GameState): RobotTask {
+    const post = this.guardPost(s);
+    if (post) {
+      this.doing = '해적 상륙 지점에서 대기';
+      return { kind: 'idle', ...post };
+    }
     if (s.army.raid?.phase === 'fight') {
       let best: G.Unit | null = null;
       let bd = Infinity;
@@ -294,6 +302,14 @@ export class Robot {
     if (this.sellCd <= 0 && G.storageFree(s) < s.storageCap * 0.25) return { kind: 'sell' };
     const t = G.now(s);
     return { kind: 'idle', x: Math.sin(t * 0.15) * 7, z: Math.cos(t * 0.11) * 7 };
+  }
+
+  /** 해적선이 다가오는 동안 상륙 지점 쪽 땅 가장자리로 미리 가서 기다린다. */
+  private guardPost(s: G.GameState): { x: number; z: number } | null {
+    const r = s.army.raid;
+    if (r?.phase !== 'coming') return null;
+    const b = M.ownedBox(s);
+    return { x: Math.min(b.x1, Math.max(b.x0, r.lx)), z: Math.min(b.z1, Math.max(b.z0, r.lz)) };
   }
 
   // ---------- 실행 ----------
@@ -370,14 +386,8 @@ export class Robot {
     });
     const busy = plantable > 0 && growing / plantable >= 0.75;
     if (busy && s.coins > G.plotPrice(s) * 4 + KEEP_COINS + P.reserveCoins(s)) {
-      let best: [number, number] | null = null;
-      let bd = Infinity;
-      for (let z = 0; z < GRID; z += 2)
-        for (let x = 0; x < GRID; x += 2) {
-          if (!G.canBuyPlot(s, x, z)) continue;
-          const d = Math.hypot(x + 1 - GRID / 2, z + 1 - GRID / 2);
-          if (d < bd) [bd, best] = [d, [x, z]];
-        }
+      // 거울 쪽이 이미 내 땅인 구역부터 사서 농장 모양을 좌우 대칭으로 맞춘다
+      const best = P.pickPlot(s);
       if (best) {
         const r = G.buyPlot(s, best[0], best[1]);
         if (r.ok) {
@@ -391,13 +401,15 @@ export class Robot {
     P.tuneRecipes(s, d);
     const plan = P.planBuild(s, this.reserved, d);
     let built: RobotStep['built'];
+    let removed: RobotStep['removed'];
     if (plan) {
       events.push(...plan.events);
       if (plan.said) said.push(plan.said);
       built = plan.built;
+      removed = plan.removed;
       if (built) this.count.built++;
     }
-    return { events, said: said.join(' · ') || undefined, built };
+    return { events, said: said.join(' · ') || undefined, built, removed };
   }
 
   private sell(s: G.GameState): RobotStep {

@@ -25,7 +25,7 @@ test('성: 하나만, 망루·병영·대포는 성이 있어야', () => {
   assert.equal(G.build(s, 8, 9, 'castle').ok, false);
   assert.ok(G.build(s, 7, 7, 'tower').ok);
   assert.ok(G.build(s, 7, 8, 'barracks').ok);
-  assert.equal(M.soldierCount(s), 2);
+  assert.equal(M.soldierCount(s), 3);
   assert.ok(M.wallMax(s) >= 150);
 });
 

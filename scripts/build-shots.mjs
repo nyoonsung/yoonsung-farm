@@ -30,7 +30,7 @@ await p.evaluate(() => {
   document.getElementById('side').classList.add('folded');
 });
 await p.click('[data-speed="2"]').catch(() => {});
-for (let i = 0; i < 24; i++) {
+for (let i = 0; i < 40; i++) {
   await p.waitForTimeout(10000);
   const st = await p.evaluate(() => ({
     types: window.__farm.state.buildings.map((q) => q.type),
@@ -41,7 +41,8 @@ for (let i = 0; i < 24; i++) {
     task: JSON.stringify(window.__farm.robot.task),
   }));
   console.log(st.n, st.doing);
-  if (st.types.includes('wall')) break;
+  if (['castle', 'sprinkler', 'bakery', 'windmill', 'coop'].every((t) => st.types.includes(t)))
+    break;
 }
 await p.waitForTimeout(1500);
 await p.screenshot({ path: 'qa-output/b1-robot-built.png' });
@@ -51,12 +52,12 @@ const r = await p.evaluate(() => {
     types: s.buildings.map((q) => q.type),
     slots: s.buildings
       .filter((q) => q.type === 'sprinkler')
-      .every((q) => q.x % 3 === 1 && q.z % 3 === 1),
+      .every((q) => [1, 4, 7, 12, 15, 18].includes(q.x) && [1, 4, 7, 12, 15, 18].includes(q.z)),
     coins: s.coins,
   };
 });
 console.log(r.types.join(','));
-for (const t of ['sprinkler', 'bakery', 'windmill', 'coop', 'castle', 'wall'])
+for (const t of ['sprinkler', 'bakery', 'windmill', 'coop', 'castle'])
   assert.ok(r.types.includes(t), `${t} 지음`);
 assert.ok(r.slots, '스프링클러는 격자 자리');
 assert.deepEqual(errs, []);

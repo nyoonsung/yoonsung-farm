@@ -192,16 +192,52 @@ test('건설 계획: 스프링클러를 3칸 격자 자리에 지어 밭을 덮�
   assert.ok(covered / soil.length > 0.6, `물 받는 밭 ${covered}/${soil.length}`);
 });
 
-test('건설 계획: 레벨 6부터 성·성벽·망루로 수비, 돈을 다 쓰지 않는다', () => {
-  const s = setup(10);
-  s.coins = 6000;
+test('건설 계획: 다음 해적 무리를 막을 만큼 성·성벽·망루를 채우고, 돈을 다 쓰지 않는다', () => {
+  const s = setup(16);
+  s.coins = 20000;
+  s.army.wave = 6;
   const reserved = new Set();
-  for (let i = 0; i < 30; i++) P.planBuild(s, reserved);
+  for (let i = 0; i < 60; i++) P.planBuild(s, reserved);
   const types = s.buildings.map((b) => b.type);
   assert.ok(types.includes('castle'), '성');
-  assert.ok(types.includes('wall'), '성벽');
   assert.ok(types.includes('tower'), '망루');
+  const c = P.defenseCheck(s);
+  assert.ok(c.wallHave >= c.wallNeed, `성벽 ${c.wallHave}/${c.wallNeed}`);
+  assert.ok(c.dpsHave >= c.dpsNeed, `화력 ${c.dpsHave}/${c.dpsNeed}`);
   assert.ok(s.coins >= P.reserveCoins(s), `씨앗값 남김 ${s.coins}`);
-  const used = s.buildings.filter((b) => b.type !== 'sprinkler').length;
-  assert.ok(used <= Math.floor(G.ownedCount(s) * 0.22) + 4, `땅 예산 ${used}`);
+});
+
+test('설계도: 십자 돌길·대칭 스프링클러, 길 위 밭·건물은 치우고 돌길을 깐다', () => {
+  const s = setup(10);
+  s.coins = 20000;
+  // 길 자리(x=9)에 밭과 건물, 설계도 밖 스프링클러(10,13)
+  G.till(s, 9, 7);
+  G.build(s, 9, 12, 'flowerbed');
+  G.build(s, 10, 13, 'sprinkler');
+  const reserved = new Set();
+  for (let i = 0; i < 80; i++) P.planBuild(s, reserved);
+  assert.equal(G.tileAt(s, 9, 7).soil, false, '길 위 밭 없앰');
+  const at = (x, z) => G.buildingAt(s, x, z)?.type;
+  assert.equal(at(9, 12), 'path', '길 위 꽃밭 치우고 돌길');
+  assert.ok(
+    !s.buildings.some((b) => b.type === 'sprinkler' && !P.isSlot(b.x, b.z)),
+    '설계도 밖 스프링클러 없음',
+  );
+  // 스프링클러는 좌우 대칭
+  for (const b of s.buildings.filter((q) => q.type === 'sprinkler'))
+    assert.equal(at(P.mirrorX(b.x), b.z), 'sprinkler', `(${b.x},${b.z})의 거울 자리`);
+  // 돌길이 깔림
+  assert.ok(s.buildings.filter((b) => b.type === 'path').length >= 8);
+});
+
+test('설계도: 같은 종류 건물은 거울 자리에 짝을 맞춘다', () => {
+  const s = setup(10);
+  s.coins = 30000;
+  const reserved = new Set();
+  for (let i = 0; i < 120; i++) P.planBuild(s, reserved);
+  const lamps = s.buildings.filter((b) => b.type === 'lamp');
+  if (lamps.length >= 2) {
+    const paired = lamps.filter((b) => lamps.some((q) => q.x === P.mirrorX(b.x) && q.z === b.z));
+    assert.ok(paired.length >= lamps.length - 1, `가로등 짝 ${paired.length}/${lamps.length}`);
+  }
 });

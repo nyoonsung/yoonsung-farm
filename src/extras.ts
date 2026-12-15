@@ -853,6 +853,26 @@ export function createBuildingExtra(type: BuildingId): BuildingModel | null {
       break;
     }
     // ---------- 장식 ----------
+    case 'path': {
+      // 납작한 디딤돌 여러 개 (칸 가득, 아주 낮게)
+      g.add(mesh(new THREE.BoxGeometry(1.98, 0.04, 1.98), mat(0xcfc6b0), 0, 0.02, 0));
+      const stone = [mat(0xe2dccb), mat(0xd3ccb8), mat(0xc4bca6)];
+      const spots = [
+        [-0.5, -0.5],
+        [0.45, -0.55],
+        [-0.55, 0.45],
+        [0.5, 0.5],
+        [0, 0],
+      ];
+      spots.forEach(([x, z], i) => {
+        const r = 0.36 + (i % 2) * 0.06;
+        const st = mesh(new THREE.CylinderGeometry(r, r + 0.03, 0.06, 7), stone[i % 3], x, 0.05, z);
+        st.rotation.y = i;
+        st.castShadow = false;
+        g.add(st);
+      });
+      break;
+    }
     case 'flowerbed': {
       const wood = mat(0x8a5a32);
       for (const s2 of [-1, 1]) {

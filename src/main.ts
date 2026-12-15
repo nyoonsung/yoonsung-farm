@@ -208,6 +208,11 @@ function stepRobot(dt: number): void {
   }
   if (st.tiles && !st.events.length)
     for (const t of st.tiles.slice(0, 3)) farm.effectTill(t.x, t.z);
+  if (st.removed) {
+    farm.effectBuild(st.removed.x, st.removed.z);
+    sound.play('till');
+    if (st.said) toast(`🤖 ${st.said}`, 'info', undefined, 2000);
+  }
   if (st.built) {
     farm.effectBuild(st.built.x, st.built.z);
     farm.poke(st.built.x, st.built.z);
